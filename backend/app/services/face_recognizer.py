@@ -1,0 +1,91 @@
+"""
+InsightFace ArcFace враппер.
+
+Предоставляет:
+  get_faces(frame_rgb)      → список Face-объектов InsightFace
+  extract_face(path)        → (face, crop_bgr, embedding) или None
+
+Модель buffalo_l скачивается автоматически при первом запуске (~400 MB).
+"""
+import logging
+from typing import Optional
+
+import cv2
+import numpy as np
+import torch
+
+from app.lazy import Lazy
+
+logger = logging.getLogger(__name__)
+
+
+def _load_analyzer():
+    try:
+        from insightface.app import FaceAnalysis
+        ctx_id = 0 if torch.cuda.is_available() else -1
+        fa = FaceAnalysis(
+            name="buffalo_l",
+            providers=(
+                ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                if ctx_id == 0
+                else ["CPUExecutionProvider"]
+            ),
+        )
+        fa.prepare(ctx_id=ctx_id, det_size=(640, 640))
+        logger.info("InsightFace buffalo_l загружен (ctx_id=%d)", ctx_id)
+        return fa
+    except Exception as exc:
+        logger.error("Не удалось загрузить InsightFace: %s", exc)
+        return None
+
+
+_analyzer = Lazy(_load_analyzer)
+
+
+def _get_analyzer():
+    return _analyzer.get()
+
+
+def get_faces(frame_rgb: np.ndarray) -> list:
+    """
+    Детектирует лица на кадре.
+    Возвращает список InsightFace Face-объектов с атрибутами:
+      .bbox             — [x1, y1, x2, y2] float32
+      .kps              — 5 ключевых точек (глаза, нос, уголки рта)
+      .normed_embedding — 512-мерный L2-нормализованный ArcFace-вектор
+      .det_score        — уверенность детектора
+    """
+    fa = _get_analyzer()
+    if fa is None:
+        return []
+    return fa.get(frame_rgb)
+
+
+def extract_face(image_path: str) -> Optional[tuple]:
+    """
+    Находит самое крупное лицо на изображении.
+    Возвращает кортеж (face, crop_bgr, embedding) или None, если лицо не найдено:
+      face       — InsightFace Face (det_score, kps, bbox) для оценки качества,
+      crop_bgr   — BGR-кроп лица (для метрики резкости),
+      embedding  — np.ndarray (512,) float32, L2-нормализованный.
+    """
+    fa = _get_analyzer()
+    if fa is None:
+        return None
+    img_bgr = cv2.imread(image_path)
+    if img_bgr is None:
+        logger.warning("Не удалось прочитать: %s", image_path)
+        return None
+    rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+    faces = fa.get(rgb)
+    if not faces:
+        logger.debug("Лицо не найдено на: %s", image_path)
+        return None
+    # Выбираем наибольшее лицо (по площади bbox)
+    face = max(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
+    h, w = img_bgr.shape[:2]
+    x1, y1, x2, y2 = (int(v) for v in face.bbox)
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(w, x2), min(h, y2)
+    crop = img_bgr[y1:y2, x1:x2]
+    return face, crop, face.normed_embedding.astype(np.float32)

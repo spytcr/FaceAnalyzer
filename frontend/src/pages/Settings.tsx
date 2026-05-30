@@ -1,0 +1,200 @@
+import { useState, useEffect } from 'react';
+
+interface Camera {
+  id: number;
+  name: string;
+  url: string;
+  type: string;
+  username?: string;
+  is_active: boolean;
+}
+
+interface DiscoveredCamera {
+  name: string;
+  url: string;
+  type: string;
+  onvif_url?: string;
+}
+
+const TYPE_LABELS: Record<string, string> = {
+  usb:  'USB камера',
+  rtsp: 'RTSP поток',
+  file: 'Видеофайл',
+};
+
+export function Settings() {
+  const [cameras, setCameras] = useState<Camera[]>([]);
+  const [discovered, setDiscovered] = useState<DiscoveredCamera[]>([]);
+  const [discovering, setDiscovering] = useState(false);
+  const [newCam, setNewCam] = useState({ name: '', url: '', type: 'rtsp', username: '', password: '' });
+
+  useEffect(() => { loadCameras(); }, []);
+
+  const loadCameras = () =>
+    fetch('/api/cameras/').then(r => r.json()).then(setCameras).catch(() => {});
+
+  const discoverCameras = async () => {
+    setDiscovering(true);
+    setDiscovered([]);
+    try {
+      const res = await fetch('/api/cameras/discover', { method: 'POST' });
+      const data: DiscoveredCamera[] = await res.json();
+      setDiscovered(data);
+      if (data.length === 0) alert('Камеры не найдены');
+    } catch {
+      alert('Ошибка при поиске камер');
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const addDiscovered = async (cam: DiscoveredCamera) => {
+    const res = await fetch('/api/cameras/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: cam.name, url: cam.url, type: cam.type }),
+    });
+    if (res.ok) {
+      await loadCameras();
+      setDiscovered(prev => prev.filter(c => c.url !== cam.url));
+    }
+  };
+
+  const addManual = async () => {
+    if (!newCam.name.trim() || !newCam.url.trim()) {
+      alert('Заполните название и URL/индекс');
+      return;
+    }
+    const body: Record<string, string> = { name: newCam.name, url: newCam.url, type: newCam.type };
+    if (newCam.username) body.username = newCam.username;
+    if (newCam.password) body.password = newCam.password;
+
+    const res = await fetch('/api/cameras/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) {
+      await loadCameras();
+      setNewCam({ name: '', url: '', type: 'rtsp', username: '', password: '' });
+    } else {
+      alert('Ошибка при добавлении камеры');
+    }
+  };
+
+  const deleteCamera = async (id: number) => {
+    if (!confirm('Удалить камеру?')) return;
+    await fetch(`/api/cameras/${id}`, { method: 'DELETE' });
+    await loadCameras();
+  };
+
+  return (
+    <div>
+      <h1 className="page-title">Настройки</h1>
+
+      {/* Автоматический поиск */}
+      <div className="card">
+        <h3>Поиск камер в сети</h3>
+        <p style={{ color: '#666', fontSize: '14px', marginBottom: '12px' }}>
+          Сканирует USB-порты и локальную сеть (WS-Discovery / ONVIF). Требует нескольких секунд.
+        </p>
+        <button onClick={discoverCameras} disabled={discovering} style={{ background: '#2196F3' }}>
+          {discovering ? 'Идёт поиск…' : 'Найти камеры автоматически'}
+        </button>
+
+        {discovered.length > 0 && (
+          <div style={{ marginTop: '16px' }}>
+            <h4 style={{ marginBottom: '8px' }}>Найдено:</h4>
+            {discovered.map((cam, i) => (
+              <div key={i} style={{
+                display: 'flex', gap: '10px', alignItems: 'center',
+                padding: '8px 12px', background: '#f4f9ff', borderRadius: '6px', marginBottom: '6px',
+              }}>
+                <span style={{ flex: 1 }}>
+                  <b>{cam.name}</b> — <code style={{ fontSize: '12px' }}>{cam.url}</code>
+                </span>
+                <button onClick={() => addDiscovered(cam)} style={{ background: '#27ae60', padding: '4px 12px', fontSize: '12px' }}>
+                  Добавить
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Список камер */}
+      <div className="card">
+        <h3>Источники видео</h3>
+        <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '24px' }}>
+          <thead>
+            <tr style={{ background: '#f0f0f0', borderBottom: '2px solid #ddd' }}>
+              <th style={{ padding: '12px', textAlign: 'left' }}>Название</th>
+              <th style={{ padding: '12px', textAlign: 'left' }}>Тип</th>
+              <th style={{ padding: '12px', textAlign: 'left' }}>URL / ID</th>
+              <th style={{ padding: '12px', textAlign: 'left' }}>Логин</th>
+              <th style={{ padding: '12px', textAlign: 'center' }}>Действие</th>
+            </tr>
+          </thead>
+          <tbody>
+            {cameras.length === 0 && (
+              <tr>
+                <td colSpan={5} style={{ padding: '20px', textAlign: 'center', color: '#999' }}>
+                  Камеры не добавлены
+                </td>
+              </tr>
+            )}
+            {cameras.map((cam, idx) => (
+              <tr key={cam.id} style={{ borderBottom: '1px solid #eee', background: idx % 2 === 0 ? '#fafafa' : 'white' }}>
+                <td style={{ padding: '10px' }}>{cam.name}</td>
+                <td style={{ padding: '10px' }}>{TYPE_LABELS[cam.type] ?? cam.type}</td>
+                <td style={{ padding: '10px', fontFamily: 'monospace', fontSize: '12px' }}>{cam.url}</td>
+                <td style={{ padding: '10px', fontSize: '13px', color: '#666' }}>{cam.username ?? '—'}</td>
+                <td style={{ padding: '10px', textAlign: 'center' }}>
+                  <button onClick={() => deleteCamera(cam.id)} style={{ background: '#e74c3c', padding: '4px 12px' }}>
+                    Удалить
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        <h3 style={{ marginTop: '24px' }}>Добавить вручную</h3>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '12px' }}>
+          <input
+            type="text" placeholder="Название" value={newCam.name}
+            onChange={e => setNewCam({ ...newCam, name: e.target.value })}
+            style={{ flex: 1, minWidth: '140px' }}
+          />
+          <input
+            type="text" placeholder="URL (rtsp://…) или индекс (0, 1…)" value={newCam.url}
+            onChange={e => setNewCam({ ...newCam, url: e.target.value })}
+            style={{ flex: 2, minWidth: '200px' }}
+          />
+          <select
+            value={newCam.type} onChange={e => setNewCam({ ...newCam, type: e.target.value })}
+            style={{ minWidth: '130px' }}
+          >
+            <option value="usb">USB камера</option>
+            <option value="rtsp">RTSP поток</option>
+            <option value="file">Видеофайл</option>
+          </select>
+          <input
+            type="text" placeholder="Логин" value={newCam.username}
+            onChange={e => setNewCam({ ...newCam, username: e.target.value })}
+            style={{ minWidth: '110px' }}
+          />
+          <input
+            type="password" placeholder="Пароль" value={newCam.password}
+            onChange={e => setNewCam({ ...newCam, password: e.target.value })}
+            style={{ minWidth: '110px' }}
+          />
+          <button onClick={addManual} style={{ background: '#27ae60' }}>Добавить</button>
+        </div>
+        <p style={{ marginTop: '8px', color: '#888', fontSize: '12px' }}>
+          Для Hikvision RTSP: rtsp://&lt;ip&gt;:554/Streaming/Channels/101
+        </p>
+      </div>
+    </div>
+  );
+}
