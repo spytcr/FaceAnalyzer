@@ -112,8 +112,6 @@ async def timeline(
 
     rows = (await db.execute(q)).all()
 
-    # Все бакеты сетки инициализируем нулями, чтобы при отсутствии детекций
-    # линия графика опускалась к нулю, а не «зависала».
     bucket_totals: dict[str, int] = {label: 0 for label in labels}
     emotion_bucket: dict[str, dict[str, int]] = {}
     for r in rows:
@@ -123,13 +121,19 @@ async def timeline(
         bucket_totals[b] += r.cnt
         emotion_bucket.setdefault(r.emotion, {})[b] = r.cnt
 
+    # Пустой бакет в live (1m) — это не «0% эмоции», а «в эту секунду не было
+    # сэмпла» (пишем раз в 2 с, бакет секундный): отдаём null, фронт сшивает дырку
+    # (spanGaps). В истории бакеты агрегируют много детекций, и пустой период —
+    # это реальное отсутствие людей в кадре, поэтому там оставляем 0.
+    empty = None if range == "1m" else 0
+
     datasets = []
     for emotion, counts in emotion_bucket.items():
         datasets.append({
             "label": emotion,
             "data": [
                 round(counts.get(b, 0) / bucket_totals[b] * 100, 1)
-                if bucket_totals[b] > 0 else 0
+                if bucket_totals[b] > 0 else empty
                 for b in labels
             ],
         })

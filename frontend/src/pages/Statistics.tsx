@@ -33,7 +33,9 @@ const displayName = (p: { id: number; name: string | null }) => p.name ?? `Не�
 interface Camera { id: number; name: string }
 interface Person { id: number; name: string | null }
 interface OverviewData { labels: string[]; data: number[]; total: number }
-interface TimelineData { labels: string[]; datasets: { label: string; data: number[] }[] }
+// data может содержать null: в live-режиме бэкенд отдаёт null для секунд без
+// сэмпла (см. /api/stats/timeline), spanGaps сшивает такие дырки.
+interface TimelineData { labels: string[]; datasets: { label: string; data: (number | null)[] }[] }
 interface PersonStat { id: number; name: string; [emotion: string]: number | string }
 
 // Общие построители графиков
@@ -49,6 +51,9 @@ function buildLineData(timeline: TimelineData | null): ChartData<'line'> {
       backgroundColor: (EMOTION_COLORS[ds.label] ?? '#aaa') + '22',
       tension: 0.3,
       fill: true,
+      // Сшиваем разрывы (null) от пропущенных секунд, чтобы линия не падала в ноль.
+      // В истории null не бывает, так что на неё это не влияет.
+      spanGaps: true,
     })),
   };
 }
