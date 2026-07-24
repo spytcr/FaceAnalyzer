@@ -12,7 +12,7 @@ from app.database import async_engine, Base
 from app.routers import cameras, persons, statistics, stream
 from app.services.stream_manager import stream_manager
 
-import app.models.db_models  # noqa: F401 — регистрирует модели в Base.metadata
+import app.models.db_models
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ async def _autostart_cameras() -> None:
     from app.routers.cameras import build_stream_url
 
     async with AsyncSessionLocal() as db:
-        result = await db.execute(select(Camera).where(Camera.is_active == True))
+        result = await db.execute(select(Camera).where(Camera.is_active.is_(True)))
         cameras = result.scalars().all()
 
     for camera in cameras:
@@ -62,7 +62,7 @@ async def lifespan(app: FastAPI):
     stream_manager.stop_all()
 
 
-app = FastAPI(title="Emotion Analyzer", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Face Analyzer", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

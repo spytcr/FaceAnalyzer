@@ -5,7 +5,7 @@ InsightFace ArcFace враппер.
   get_faces(frame_rgb)      → список Face-объектов InsightFace
   extract_face(path)        → (face, crop_bgr, embedding) или None
 
-Модель buffalo_l скачивается автоматически при первом запуске (~400 MB).
+Модель buffalo_l скачивается автоматически при первом запуске в ~/.insightface/.
 """
 import logging
 from typing import Optional

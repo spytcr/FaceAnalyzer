@@ -36,8 +36,7 @@ _PROBE_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 async def discover_usb_cameras() -> list[dict]:
-    """Перебирает индексы 0-9 и возвращает открывшиеся камеры."""
-    cameras: list[dict] = []
+    """Перебирает индексы 0–9 и возвращает открывшиеся камеры."""
 
     def _probe(idx: int) -> dict | None:
         cap = cv2.VideoCapture(idx)
@@ -57,8 +56,7 @@ async def discover_usb_cameras() -> list[dict]:
     results = await asyncio.gather(
         *[loop.run_in_executor(None, _probe, i) for i in range(10)]
     )
-    cameras = [r for r in results if r is not None]
-    return cameras
+    return [r for r in results if r is not None]
 
 
 async def discover_onvif_cameras(timeout: float = 3.0) -> list[dict]:
@@ -66,7 +64,6 @@ async def discover_onvif_cameras(timeout: float = 3.0) -> list[dict]:
     WS-Discovery broadcast — находит ONVIF-совместимые камеры в LAN.
     Возвращает список с RTSP URL вида rtsp://<ip>:554/Streaming/Channels/101.
     """
-    cameras: list[dict] = []
     msg = _PROBE_TEMPLATE.format(msg_uuid=uuid.uuid4()).encode()
     seen_ips: set[str] = set()
 
@@ -110,8 +107,7 @@ async def discover_onvif_cameras(timeout: float = 3.0) -> list[dict]:
         return result
 
     loop = asyncio.get_running_loop()
-    cameras = await loop.run_in_executor(None, _run)
-    return cameras
+    return await loop.run_in_executor(None, _run)
 
 
 async def discover_all_cameras() -> list[dict]:

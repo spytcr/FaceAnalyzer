@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 interface Camera {
   id: number;
@@ -28,10 +28,18 @@ export function Settings() {
   const [discovering, setDiscovering] = useState(false);
   const [newCam, setNewCam] = useState({ name: '', url: '', type: 'rtsp', username: '', password: '' });
 
-  useEffect(() => { loadCameras(); }, []);
+  // Список камер загружает единственный эффект; мутации дёргают refresh().
+  const [reloadToken, setReloadToken] = useState(0);
+  const refresh = useCallback(() => setReloadToken(t => t + 1), []);
 
-  const loadCameras = () =>
-    fetch('/api/cameras/').then(r => r.json()).then(setCameras).catch(() => {});
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/cameras/')
+      .then(r => r.json())
+      .then((data: Camera[]) => { if (!cancelled) setCameras(data); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [reloadToken]);
 
   const discoverCameras = async () => {
     setDiscovering(true);
@@ -55,7 +63,7 @@ export function Settings() {
       body: JSON.stringify({ name: cam.name, url: cam.url, type: cam.type }),
     });
     if (res.ok) {
-      await loadCameras();
+      refresh();
       setDiscovered(prev => prev.filter(c => c.url !== cam.url));
     }
   };
@@ -75,7 +83,7 @@ export function Settings() {
       body: JSON.stringify(body),
     });
     if (res.ok) {
-      await loadCameras();
+      refresh();
       setNewCam({ name: '', url: '', type: 'rtsp', username: '', password: '' });
     } else {
       alert('Ошибка при добавлении камеры');
@@ -85,7 +93,7 @@ export function Settings() {
   const deleteCamera = async (id: number) => {
     if (!confirm('Удалить камеру?')) return;
     await fetch(`/api/cameras/${id}`, { method: 'DELETE' });
-    await loadCameras();
+    refresh();
   };
 
   return (

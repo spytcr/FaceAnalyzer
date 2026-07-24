@@ -47,7 +47,7 @@ class CameraOut(BaseModel):
 @router.get("/", response_model=list[CameraOut])
 async def list_cameras(db: AsyncSession = Depends(get_db)):
     result = await db.execute(
-        select(Camera).where(Camera.is_active == True).order_by(Camera.created_at)
+        select(Camera).where(Camera.is_active.is_(True)).order_by(Camera.created_at)
     )
     return result.scalars().all()
 

@@ -2,7 +2,7 @@
 EmotionCNN v3 — модель, препроцессинг и инференс.
 
 Детекция лиц и выравнивание вынесены в InsightFace (face_recognizer.py).
-Этот модуль отвечает только за:
+Этот модуль отвечает за:
   - архитектуру сети
   - препроцессинг aligned-кропа (112×112 RGB → 75×75 grayscale + CLAHE)
   - предсказание эмоции
@@ -20,7 +20,7 @@ from app.emotions import CLASS_NAMES, EMOTION_COLORS
 from app.lazy import Lazy
 
 
-# ─── Архитектура ──────────────────────────────────────────────────────────────
+# Архитектура
 
 class ConvBlock(nn.Module):
     def __init__(self, in_channels, out_channels, dropout=0.25):
@@ -71,7 +71,7 @@ class EmotionCNN(nn.Module):
         return self.classifier(x)
 
 
-# ─── Препроцессинг ────────────────────────────────────────────────────────────
+# Препроцессинг
 
 class _CLAHETransform:
     """CLAHE на одноканальном PIL-изображении (mode='L')."""
@@ -97,7 +97,7 @@ def _build_transform(mean: float, std: float) -> transforms.Compose:
     ])
 
 
-# ─── Инференс ─────────────────────────────────────────────────────────────────
+# Инференс
 
 def predict_emotion(
     aligned_rgb: np.ndarray,          # 112×112 uint8 RGB (от InsightFace norm_crop)
@@ -113,7 +113,7 @@ def predict_emotion(
     return probs
 
 
-# ─── Отрисовка ────────────────────────────────────────────────────────────────
+# Отрисовка
 
 def _load_font(size: int = 22) -> ImageFont.FreeTypeFont:
     candidates = [
@@ -160,7 +160,7 @@ def draw_result(
     draw.text((tx + 3, ty + 2), label, font=_FONT, fill=(0, 0, 0))
 
 
-# ─── Ленивая загрузка ─────────────────────────────────────────────────────────
+# Ленивая загрузка
 
 def _load_model() -> tuple["EmotionCNN", transforms.Compose, torch.device]:
     from app.config import settings

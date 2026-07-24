@@ -14,13 +14,12 @@ router = APIRouter(prefix="/api/stream", tags=["stream"])
 
 _WS_FPS = 25  # максимальный FPS отправки клиенту
 _WS_SLEEP = 1.0 / _WS_FPS
+_FIRST_FRAME_ATTEMPTS = 20
+_FIRST_FRAME_DELAY = 0.1
 
-
-# ─── WebSocket: видеопоток ────────────────────────────────────────────────────
 
 @router.websocket("/{camera_id}/ws")
 async def ws_stream(websocket: WebSocket, camera_id: int):
-    # Загружаем камеру из БД
     async with AsyncSessionLocal() as db:
         camera = await db.get(Camera, camera_id)
 
@@ -28,12 +27,11 @@ async def ws_stream(websocket: WebSocket, camera_id: int):
         await websocket.close(1008, "Camera not found")
         return
 
-    # Автозапуск если поток ещё не идёт
     if not stream_manager.is_streaming(camera_id):
         stream_manager.start_stream(camera_id, build_stream_url(camera), camera.type)
-        # Ждём первый кадр (камера открывается ~0.5-1 сек)
-        for _ in range(20):
-            await asyncio.sleep(0.1)
+        # Камера открывается ~0.5–1 с; ждём первый кадр, чтобы не гнать пустоту.
+        for _ in range(_FIRST_FRAME_ATTEMPTS):
+            await asyncio.sleep(_FIRST_FRAME_DELAY)
             if stream_manager.get_latest_frame(camera_id):
                 break
 
@@ -44,7 +42,8 @@ async def ws_stream(websocket: WebSocket, camera_id: int):
         while True:
             frame = stream_manager.get_latest_frame(camera_id)
 
-            # Отправляем только если кадр обновился
+            # Сравнение по идентичности: воркер подменяет объект целиком,
+            # поэтому `is not` отсекает повторную отправку того же кадра.
             if frame is not None and frame is not last_frame:
                 await websocket.send_bytes(frame)
                 last_frame = frame

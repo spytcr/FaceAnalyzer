@@ -1,8 +1,4 @@
-"""Потокобезопасная ленивая инициализация тяжёлых ресурсов.
-
-Заменяет повторяющийся паттерн double-checked locking вокруг моделей
-(InsightFace, EmotionCNN), которые грузятся один раз и переиспользуются.
-"""
+"""Потокобезопасная ленивая инициализация тяжёлых ресурсов."""
 import threading
 from typing import Callable, Generic, Optional, TypeVar
 
@@ -16,8 +12,6 @@ class Lazy(Generic[T]):
         self._lock = threading.Lock()
 
     def get(self) -> Optional[T]:
-        # Если фабрика вернула None (например, ресурс не загрузился) —
-        # повторяем попытку при следующем обращении.
         if self._value is None:
             with self._lock:
                 if self._value is None:

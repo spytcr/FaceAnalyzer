@@ -27,13 +27,16 @@ const EMOTION_COLORS: Record<string, string> = {
 
 const EMOTION_COLS = ['радость', 'грусть', 'злость', 'нейтрально', 'страх', 'удивление'];
 
+// Безымянные кластеры приходят с name = null — показываем их по id.
+const displayName = (p: { id: number; name: string | null }) => p.name ?? `Неизвестный #${p.id}`;
+
 interface Camera { id: number; name: string }
-interface Person { id: number; name: string }
+interface Person { id: number; name: string | null }
 interface OverviewData { labels: string[]; data: number[]; total: number }
 interface TimelineData { labels: string[]; datasets: { label: string; data: number[] }[] }
 interface PersonStat { id: number; name: string; [emotion: string]: number | string }
 
-// ─── Общие построители графиков ──────────────────────────────────────────────
+// Общие построители графиков
 
 function buildLineData(timeline: TimelineData | null): ChartData<'line'> {
   if (!timeline?.labels.length) return { labels: [], datasets: [] };
@@ -98,7 +101,7 @@ function btnStyle(active: boolean): CSSProperties {
   };
 }
 
-// ─── Live: только живой график (последняя минута по секундам) ─────────────────
+// Live: только живой график (последняя минута по секундам)
 
 function LiveStats({ cameraId }: { cameraId: string }) {
   const [timeline, setTimeline] = useState<TimelineData | null>(null);
@@ -130,7 +133,7 @@ function LiveStats({ cameraId }: { cameraId: string }) {
             <label style={{ fontWeight: 500 }}>Человек:</label>
             <select value={personId} onChange={e => setPersonId(e.target.value)}>
               <option value="">Все люди</option>
-              {persons.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {persons.map(p => <option key={p.id} value={p.id}>{displayName(p)}</option>)}
             </select>
           </div>
           <span style={{ color: '#888', fontSize: '13px' }}>последняя минута · обновление 1с</span>
@@ -148,7 +151,7 @@ function LiveStats({ cameraId }: { cameraId: string }) {
   );
 }
 
-// ─── История: один диапазон драйвит пирог + линию + таблицу ───────────────────
+// История: один диапазон драйвит пирог + линию + таблицу
 
 type HistRange = '1h' | '24h' | '7d' | '30d';
 
@@ -248,7 +251,7 @@ function HistoryStats({ cameraId }: { cameraId: string }) {
           </table>
         ) : (
           <p style={{ textAlign: 'center', color: '#888', padding: '20px' }}>
-            Статистика по людям появится после добавления персон в разделе «Обучение»
+            Статистика по людям появится после добавления персон в разделе «Люди»
           </p>
         )}
       </div>
@@ -256,7 +259,7 @@ function HistoryStats({ cameraId }: { cameraId: string }) {
   );
 }
 
-// ─── Оболочка: режим + общий селектор камеры ──────────────────────────────────
+// Оболочка: режим + общий селектор камеры
 
 type Mode = 'live' | 'history';
 

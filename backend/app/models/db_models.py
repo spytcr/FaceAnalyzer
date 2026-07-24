@@ -48,7 +48,7 @@ class PersonPhoto(Base):
     # 512-мерный ArcFace эмбеддинг (L2-нормализованный)
     face_embedding: Mapped[Optional[list]] = mapped_column(Vector(512), nullable=True)
 
-    # captured — собрано из потока; uploaded — загружено пользователем (не лимитируется капом)
+    # captured — собрано из потока; uploaded — загружено пользователем
     source: Mapped[str] = mapped_column(String(20), default="uploaded")
     # участвует ли фото в эмбеддинге человека (поиск ближайшего соседа)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)

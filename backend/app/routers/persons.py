@@ -1,7 +1,6 @@
 import asyncio
 import shutil
 from pathlib import Path
-from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -14,13 +13,12 @@ from app.database import get_db
 from app.models.db_models import EmotionDetection, Person, PersonPhoto
 from app.quality import face_quality
 from app.services import face_recognizer as fr
+from app.storage import remove_file
 
 router = APIRouter(prefix="/api/persons", tags=["persons"])
 
-_CAPTURED_CAP = 5
 
-
-# ─── helpers ──────────────────────────────────────────────────────────────────
+# helpers
 
 def _analyze_upload(path: str):
     """Sync: лицо + эмбеддинг + метрики качества для загруженного файла."""
@@ -34,10 +32,8 @@ def _analyze_upload(path: str):
 async def _add_uploaded_photo(
     db: AsyncSession, person_id: int, photo: UploadFile, idx: int,
 ) -> None:
-    """Загруженные пользователем фото активны по умолчанию — он сам их отобрал
-    как эталоны. Чтобы выключить, пользователь снимает галочку «в эмбеддинг»
-    в UI «Дообучение». Для авто-захвата (stream) поведение другое — там
-    активным становится только первое фото, см. stream_manager._add_captured_photo."""
+    """Загруженные вручную фото активны сразу — пользователь сам отобрал их как
+    эталоны. У авто-захвата политика строже, см. stream_manager._add_captured_photo."""
     uploads_dir = Path(settings.UPLOADS_DIR) / str(person_id)
     uploads_dir.mkdir(parents=True, exist_ok=True)
     safe_name = Path(photo.filename).name if photo.filename else "photo.jpg"
@@ -72,7 +68,7 @@ def _photo_dict(p: PersonPhoto) -> dict:
     }
 
 
-# ─── список людей ─────────────────────────────────────────────────────────────
+# список людей
 
 @router.get("/")
 async def list_persons(
@@ -119,7 +115,7 @@ async def create_person(
     return {"id": person.id, "name": person.name}
 
 
-# ─── один человек ─────────────────────────────────────────────────────────────
+# один человек
 
 class PersonUpdate(BaseModel):
     name: str
@@ -144,7 +140,7 @@ async def delete_person(person_id: int, db: AsyncSession = Depends(get_db)):
         select(PersonPhoto).where(PersonPhoto.person_id == person_id)
     )).scalars().all()
     for p in photos:
-        _unlink(p.image_path)
+        remove_file(p.image_path)
     await db.delete(person)
     await db.commit()
     return {"status": "deleted"}
@@ -176,7 +172,7 @@ async def merge_person(person_id: int, into: int = Query(...), db: AsyncSession 
     return {"status": "merged", "into": into}
 
 
-# ─── фото человека ────────────────────────────────────────────────────────────
+# фото человека
 
 @router.get("/{person_id}/photos")
 async def list_photos(person_id: int, db: AsyncSession = Depends(get_db)):
@@ -219,7 +215,7 @@ async def delete_photo(person_id: int, photo_id: int, db: AsyncSession = Depends
     photo = await db.get(PersonPhoto, photo_id)
     if not photo or photo.person_id != person_id:
         raise HTTPException(status_code=404, detail="Photo not found")
-    _unlink(photo.image_path)
+    remove_file(photo.image_path)
     await db.delete(photo)
     await db.commit()
     return {"status": "deleted"}
@@ -244,22 +240,15 @@ async def set_active(person_id: int, data: ActiveSet, db: AsyncSession = Depends
     return {"status": "ok", "active_count": len(active)}
 
 
-# ─── утилиты ──────────────────────────────────────────────────────────────────
+# утилиты
 
-async def _trim_captured(db: AsyncSession, person_id: int, cap: int = _CAPTURED_CAP) -> None:
-    """Оставляет не более `cap` captured-фото с наивысшим quality; uploaded не трогает."""
+async def _trim_captured(db: AsyncSession, person_id: int) -> None:
+    """Оставляет CAPTURED_PHOTO_CAP лучших captured-фото; uploaded не трогает."""
     captured = (await db.execute(
         select(PersonPhoto)
         .where(PersonPhoto.person_id == person_id, PersonPhoto.source == "captured")
         .order_by(PersonPhoto.quality.desc().nullslast())
     )).scalars().all()
-    for p in captured[cap:]:
-        _unlink(p.image_path)
+    for p in captured[settings.CAPTURED_PHOTO_CAP:]:
+        remove_file(p.image_path)
         await db.delete(p)
-
-
-def _unlink(path: str) -> None:
-    try:
-        Path(path).unlink(missing_ok=True)
-    except Exception:
-        pass

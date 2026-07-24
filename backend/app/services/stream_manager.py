@@ -1,17 +1,16 @@
 """
-StreamManager — управляет потоками обработки видео.
+StreamManager — воркеры обработки видео, по одному на камеру.
 
 Pipeline на каждый кадр:
-  1. InsightFace.get(frame_rgb)      — детекция + эмбеддинги
-  2. norm_crop → EmotionCNN          — классификация эмоций
+  1. InsightFace.get(frame_rgb)      — детекция + ArcFace-эмбеддинги
+  2. norm_crop → EmotionCNN          — классификация эмоции
   3. draw_result                     — аннотация на PIL
-  4. cv2.imencode → JPEG             — сохраняется как latest_frame
-  5. WebSocket-клиенты читают JPEG по запросу (без FFmpeg)
+  4. cv2.imencode → JPEG             — кладётся в latest_frame
+  5. WebSocket-клиенты забирают последний JPEG (см. routers/stream.py)
 """
 import logging
 import threading
 from datetime import datetime
-from pathlib import Path
 from typing import Optional
 
 import cv2
@@ -25,12 +24,12 @@ from app.models.db_models import EmotionDetection, Person, PersonPhoto
 from app.models.emotion_cnn import CLASS_NAMES, draw_result, get_emotion_model, predict_emotion
 from app.quality import QualityResult, face_quality
 from app.services import face_recognizer as fr
+from app.storage import remove_file, save_face_crop
 
 logger = logging.getLogger(__name__)
 
 _DB_SAVE_INTERVAL = 2.0
 _ENROLL_INTERVAL = 30.0        # как часто докидываем фото уже известному человеку
-_CAPTURED_CAP = 5              # макс. авто-собранных (captured) фото на человека
 _COSINE_THRESHOLD = 0.45
 _JPEG_QUALITY = 75
 _READ_RETRY_DELAY = 0.1        # пауза между неудачными чтениями кадра
@@ -92,7 +91,6 @@ class StreamWorker:
         self._frame_w = 0
         self._frame_h = 0
 
-    # ── public ──────────────────────────────────────────────────────────────
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -113,8 +111,6 @@ class StreamWorker:
     def get_latest_frame(self) -> Optional[bytes]:
         with self._jpeg_lock:
             return self._latest_jpeg
-
-    # ── private ─────────────────────────────────────────────────────────────
 
     def _capture_url(self):
         if self.camera_type == "usb":
@@ -260,16 +256,16 @@ class StreamWorker:
         self, state: "_LoopState", person_id: Optional[int],
         crop_bgr: np.ndarray, face, embedding: np.ndarray, now: float,
     ) -> Optional[int]:
-        """Зачисляет кадр в пул человека. Возвращает person_id (новый кластер, если матча не было).
+        """Зачисляет кадр в пул человека. Возвращает person_id — новый, если матча не было.
 
-        Политика:
-        - Новый человек (нет совпадений в галерее) → заводим ВСЕГДА, даже если
-          кадр не прошёл пол качества. Иначе при недо-острой вебке мы вовсе не
-          увидим новых людей. _create_cluster при этом ставит первому фото
-          is_active=True — для матчинга нужен хоть один активный эталон.
-        - К уже известному человеку добавляем только качественные кадры, чтобы
-          не отравлять эталонный пул мусором.
+        Политика асимметрична:
+        - Новый человек заводится всегда, даже если кадр не прошёл порог качества.
+          Иначе на мягкой вебке новые люди не появятся вообще.
+        - Известному человеку докидываем только качественные кадры, чтобы не
+          отравлять эталонный пул.
         """
+        if not settings.AUTO_ENROLLMENT:
+            return person_id
         if crop_bgr.size == 0:
             return person_id
         q = face_quality(face, crop_bgr)
@@ -287,10 +283,10 @@ class StreamWorker:
         return person_id
 
     def _create_cluster(self, db, crop_bgr, face, embedding, q: QualityResult) -> int:
-        person = Person(name=None)  # безымянный кластер
+        person = Person(name=None)
         db.add(person)
-        db.flush()  # получаем person.id
-        # Первое фото нового кластера — активное (иначе матчить нечем).
+        db.flush()  # нужен person.id
+        # Первое фото кластера всегда активно — иначе матчить его будет нечем.
         self._add_photo_row(db, person.id, crop_bgr, embedding, q, is_active=True)
         return person.id
 
@@ -301,18 +297,17 @@ class StreamWorker:
             .order_by(PersonPhoto.quality.asc().nullsfirst())
         ).scalars().all()
 
-        if len(captured) >= _CAPTURED_CAP:
+        if len(captured) >= settings.CAPTURED_PHOTO_CAP:
             worst = captured[0]
             if q.quality <= (worst.quality or 0.0):
-                return  # новый не лучше худшего — не берём
-            self._delete_file(worst.image_path)
+                return  # новый кадр не лучше худшего в пуле
+            remove_file(worst.image_path)
             db.delete(worst)
-            db.flush()  # чтобы счётчик активных ниже был актуальным
+            db.flush()  # чтобы счётчик активных ниже увидел удаление
 
-        # По умолчанию активным становится только первое фото человека —
-        # остальные пусть включает вручную пользователь в UI. Исключение —
-        # если у человека вообще не осталось активных (например, после
-        # вытеснения), новое автоматически берёт роль активного эталона.
+        # Активные эталоны отбирает пользователь в UI, автоматика их не трогает.
+        # Исключение: активных не осталось (например, вытеснили) — тогда новое
+        # фото берёт эту роль, иначе человек выпадет из матчинга.
         existing_active = db.scalar(
             select(PersonPhoto.id)
             .where(PersonPhoto.person_id == person_id, PersonPhoto.is_active.is_(True))
@@ -323,10 +318,9 @@ class StreamWorker:
     def _add_photo_row(
         self, db, person_id: int, crop_bgr, embedding, q: QualityResult, is_active: bool,
     ) -> None:
-        path = self._save_crop(crop_bgr)
         db.add(PersonPhoto(
             person_id=person_id,
-            image_path=path,
+            image_path=save_face_crop(crop_bgr, self.camera_id),
             face_embedding=embedding.tolist(),
             source="captured",
             is_active=is_active,
@@ -334,21 +328,6 @@ class StreamWorker:
             frontality=q.frontality, face_px=q.face_px,
             camera_id=self.camera_id,
         ))
-
-    def _save_crop(self, crop_bgr: np.ndarray) -> str:
-        captured_dir = Path(settings.UNRECOGNIZED_DIR)
-        captured_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S_%f")
-        path = captured_dir / f"cap_{self.camera_id}_{ts}.jpg"
-        cv2.imwrite(str(path), crop_bgr)
-        return str(path)
-
-    @staticmethod
-    def _delete_file(path: str) -> None:
-        try:
-            Path(path).unlink(missing_ok=True)
-        except Exception:
-            pass
 
     def _commit(self, state: "_LoopState", now: float) -> None:
         try:
@@ -360,7 +339,7 @@ class StreamWorker:
         state.last_db_save = now
 
 
-# ─── Singleton manager ────────────────────────────────────────────────────────
+# Singleton manager
 
 class StreamManager:
     def __init__(self):

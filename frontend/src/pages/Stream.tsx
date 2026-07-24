@@ -1,113 +1,100 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-interface BackendCamera {
+interface Camera {
   id: number;
   name: string;
-  url: string;
   type: string;
-  username?: string;
+}
+
+/** Тот же origin, что и страница: в dev проксирует Vite (server.proxy.ws), в prod — reverse-proxy. */
+function streamUrl(cameraId: number): string {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}/api/stream/${cameraId}/ws`;
 }
 
 export function Stream() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const animFrameRef = useRef<number>(0);
 
-  const [cameras, setCameras] = useState<BackendCamera[]>([]);
+  const [cameras, setCameras] = useState<Camera[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [isStreaming, setIsStreaming] = useState(false);
-  const [status, setStatus] = useState('');
+  // Камера, для которой открыт сокет; null — трансляция выключена.
+  const [streamingId, setStreamingId] = useState<number | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [error, setError] = useState('');
   const [fps, setFps] = useState(0);
+  // Инкремент по кнопке «Обновить» перезапускает загрузку списка камер.
+  const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
-    loadCameras();
-  }, []);
+    let cancelled = false;
+    (async () => {
+      try {
+        const data: Camera[] = await (await fetch('/api/cameras/')).json();
+        if (cancelled) return;
+        setCameras(data);
+        // Сохраняем выбор пользователя, если камера ещё существует.
+        setSelectedId(prev =>
+          prev !== null && data.some(c => c.id === prev) ? prev : data[0]?.id ?? null
+        );
+      } catch {
+        if (!cancelled) setError('Не удалось загрузить список камер');
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [reloadToken]);
 
-  const loadCameras = async () => {
-    try {
-      const res = await fetch('/api/cameras/');
-      const data: BackendCamera[] = await res.json();
-      setCameras(data);
-      if (data.length > 0) setSelectedId(data[0].id);
-    } catch {
-      setStatus('Не удалось загрузить список камер');
-    }
-  };
+  // Жизненный цикл сокета целиком в одном эффекте: остановка, смена камеры и
+  // размонтирование страницы закрывают соединение через общий cleanup.
+  useEffect(() => {
+    if (streamingId === null) return;
 
-  const stopStream = useCallback(() => {
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
-    }
-    cancelAnimationFrame(animFrameRef.current);
-    setIsStreaming(false);
-    setStatus('');
-    setFps(0);
-
-    // Очищаем canvas
+    // Canvas живёт столько же, сколько страница, поэтому захватываем узел один
+    // раз — и рисование, и очистка в cleanup работают с одной и той же ссылкой.
     const canvas = canvasRef.current;
-    if (canvas) {
-      const ctx = canvas.getContext('2d');
-      ctx?.clearRect(0, 0, canvas.width, canvas.height);
-    }
-  }, [selectedId]);
-
-  // Останавливаем поток при смене камеры
-  useEffect(() => {
-    if (isStreaming) stopStream();
-  }, [selectedId]); // eslint-disable-line
-
-  const startStream = async () => {
-    if (!selectedId) return;
-    setStatus('Подключение…');
-
-    const ws = new WebSocket(`ws://localhost:8000/api/stream/${selectedId}/ws`);
-    wsRef.current = ws;
+    const ws = new WebSocket(streamUrl(streamingId));
     ws.binaryType = 'arraybuffer';
 
-    // FPS счётчик
-    let frameCount = 0;
-    const fpsInterval = setInterval(() => {
-      setFps(frameCount);
-      frameCount = 0;
+    let framesThisSecond = 0;
+    const fpsTimer = setInterval(() => {
+      setFps(framesThisSecond);
+      framesThisSecond = 0;
     }, 1000);
 
-    ws.onopen = () => {
-      setIsStreaming(true);
-      setStatus('');
-    };
+    ws.onopen = () => { setConnected(true); setError(''); };
+    ws.onerror = () => setError('Ошибка WebSocket-соединения');
+    ws.onclose = () => setConnected(false);
 
     ws.onmessage = (e: MessageEvent<ArrayBuffer>) => {
-      frameCount++;
-      const blob = new Blob([e.data], { type: 'image/jpeg' });
-      const url = URL.createObjectURL(blob);
-      const img = new window.Image();
+      framesThisSecond++;
+      const objectUrl = URL.createObjectURL(new Blob([e.data], { type: 'image/jpeg' }));
+      const img = new Image();
+      // Освобождаем blob в обеих ветках — иначе битый кадр течёт памятью.
+      const release = () => URL.revokeObjectURL(objectUrl);
+
       img.onload = () => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        // Подгоняем размер canvas под первый кадр
-        if (canvas.width !== img.width || canvas.height !== img.height) {
-          canvas.width = img.width;
-          canvas.height = img.height;
+        if (canvas) {
+          if (canvas.width !== img.width || canvas.height !== img.height) {
+            canvas.width = img.width;
+            canvas.height = img.height;
+          }
+          canvas.getContext('2d')?.drawImage(img, 0, 0);
         }
-        canvas.getContext('2d')?.drawImage(img, 0, 0);
-        URL.revokeObjectURL(url);
+        release();
       };
-      img.src = url;
+      img.onerror = release;
+      img.src = objectUrl;
     };
 
-    ws.onerror = () => {
-      setStatus('Ошибка WebSocket соединения');
-      setIsStreaming(false);
-      clearInterval(fpsInterval);
-    };
-
-    ws.onclose = () => {
-      setIsStreaming(false);
-      clearInterval(fpsInterval);
+    return () => {
+      clearInterval(fpsTimer);
+      ws.close();
+      setConnected(false);
       setFps(0);
+      canvas?.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
     };
-  };
+  }, [streamingId]);
+
+  const isStreaming = streamingId !== null;
 
   return (
     <div>
@@ -124,38 +111,41 @@ export function Stream() {
           >
             {cameras.length === 0 && <option value="">— нет камер —</option>}
             {cameras.map(c => (
-              <option key={c.id} value={c.id}>
-                {c.name} [{c.type}]
-              </option>
+              <option key={c.id} value={c.id}>{c.name} [{c.type}]</option>
             ))}
           </select>
-          <button onClick={loadCameras} disabled={isStreaming} style={{ background: '#2196F3' }}>
+          <button
+            onClick={() => setReloadToken(t => t + 1)}
+            disabled={isStreaming}
+            style={{ background: '#2196F3' }}
+          >
             Обновить
           </button>
         </div>
 
-
         <div style={{ marginBottom: '16px', display: 'flex', gap: '10px', alignItems: 'center' }}>
-          {!isStreaming ? (
-            <button onClick={startStream} disabled={!selectedId} style={{ background: '#27ae60' }}>
-              Запустить трансляцию
+          {isStreaming ? (
+            <button onClick={() => setStreamingId(null)} style={{ background: '#e74c3c' }}>
+              Остановить
             </button>
           ) : (
-            <button onClick={stopStream} style={{ background: '#e74c3c' }}>
-              Остановить
+            <button
+              onClick={() => setStreamingId(selectedId)}
+              disabled={selectedId === null}
+              style={{ background: '#27ae60' }}
+            >
+              Запустить трансляцию
             </button>
           )}
           {isStreaming && (
             <span style={{ color: '#666', fontSize: '13px' }}>
-              {fps} FPS
+              {connected ? `${fps} FPS` : 'Подключение…'}
             </span>
           )}
         </div>
 
-        {status && (
-          <p style={{ color: status.startsWith('Ошибка') ? '#e74c3c' : '#888', fontSize: '14px', marginBottom: '10px' }}>
-            {status}
-          </p>
+        {error && (
+          <p style={{ color: '#e74c3c', fontSize: '14px', marginBottom: '10px' }}>{error}</p>
         )}
 
         <div style={{
@@ -165,13 +155,15 @@ export function Stream() {
         }}>
           <canvas
             ref={canvasRef}
-            style={{ maxWidth: '100%', maxHeight: '520px', display: isStreaming ? 'block' : 'none' }}
+            style={{ maxWidth: '100%', maxHeight: '520px', display: connected ? 'block' : 'none' }}
           />
-          {!isStreaming && (
+          {!connected && (
             <p style={{ color: '#aaa', position: 'absolute' }}>
               {cameras.length === 0
                 ? 'Добавьте камеры в разделе «Настройки»'
-                : 'Выберите камеру и нажмите «Запустить трансляцию»'}
+                : isStreaming
+                  ? 'Ожидание первого кадра…'
+                  : 'Выберите камеру и нажмите «Запустить трансляцию»'}
             </p>
           )}
         </div>

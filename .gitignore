@@ -18,6 +18,7 @@ __pycache__/
 venv/
 .pytest_cache/
 .mypy_cache/
+.ipynb_checkpoints/
 
 # Node
 node_modules/

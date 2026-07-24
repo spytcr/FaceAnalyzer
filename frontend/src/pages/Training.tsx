@@ -30,7 +30,7 @@ function btnStyle(bg: string): CSSProperties {
   return { background: bg, color: 'white', border: 'none', borderRadius: '6px', padding: '6px 12px', cursor: 'pointer' };
 }
 
-// ─── Вкладка 1: добавление нового человека ────────────────────────────────────
+// Вкладка 1: добавление нового человека
 
 function AddPersonForm({ onAdded }: { onAdded: () => void }) {
   const [username, setUsername] = useState('');
@@ -114,7 +114,7 @@ function AddPersonForm({ onAdded }: { onAdded: () => void }) {
   );
 }
 
-// ─── Карточка фото ────────────────────────────────────────────────────────────
+// Карточка фото
 
 function PhotoCard({
   photo, checked, onToggle, onDelete,
@@ -145,7 +145,7 @@ function PhotoCard({
   );
 }
 
-// ─── Детали человека ──────────────────────────────────────────────────────────
+// Детали человека
 
 function PersonDetail({
   person, people, onChanged,
@@ -288,7 +288,7 @@ function PersonDetail({
   );
 }
 
-// ─── Список людей ─────────────────────────────────────────────────────────────
+// Список людей
 
 function PersonRow({
   person, selected, onClick,
@@ -312,7 +312,7 @@ function PersonRow({
   );
 }
 
-// ─── Вкладка 2: дообучение (библиотека людей) ─────────────────────────────────
+// Вкладка 2: дообучение (библиотека людей)
 
 function Library() {
   const [people, setPeople] = useState<PersonSummary[]>([]);
@@ -355,7 +355,7 @@ function Library() {
   );
 }
 
-// ─── Главный компонент ────────────────────────────────────────────────────────
+// Главный компонент
 
 export function Training() {
   const [tab, setTab] = useState<'add' | 'library'>('add');
