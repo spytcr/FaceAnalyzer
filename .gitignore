@@ -34,6 +34,10 @@ dist/
 backend/uploads/
 backend/unrecognized/
 backend/hls_output/
+reports/
+test_dataset/
+data/RAF-DB/
+data/fer2013/
 
 # Бэкапы / архивы
 *.tgz

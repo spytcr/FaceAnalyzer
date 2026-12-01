@@ -6,6 +6,16 @@ interface Camera {
   type: string;
 }
 
+interface PipelineMetrics {
+  input_fps: number;
+  processing_fps: number;
+  latency_ms: number;
+  latency_p95_ms: number;
+  dropped_frames: number;
+  processed_frames: number;
+  faces: number;
+}
+
 /** Тот же origin, что и страница: в dev проксирует Vite (server.proxy.ws), в prod — reverse-proxy. */
 function streamUrl(cameraId: number): string {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -22,6 +32,7 @@ export function Stream() {
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState('');
   const [fps, setFps] = useState(0);
+  const [metrics, setMetrics] = useState<PipelineMetrics | null>(null);
   // Инкремент по кнопке «Обновить» перезапускает загрузку списка камер.
   const [reloadToken, setReloadToken] = useState(0);
 
@@ -59,6 +70,14 @@ export function Stream() {
       setFps(framesThisSecond);
       framesThisSecond = 0;
     }, 1000);
+    const metricsTimer = setInterval(async () => {
+      try {
+        const response = await fetch(`/api/cameras/${streamingId}/status`);
+        const status = await response.json();
+        setMetrics(status.metrics ?? null);
+        if (status.error) setError(status.error);
+      } catch { /* WebSocket state remains the primary connection indicator. */ }
+    }, 1000);
 
     ws.onopen = () => { setConnected(true); setError(''); };
     ws.onerror = () => setError('Ошибка WebSocket-соединения');
@@ -87,9 +106,11 @@ export function Stream() {
 
     return () => {
       clearInterval(fpsTimer);
+      clearInterval(metricsTimer);
       ws.close();
       setConnected(false);
       setFps(0);
+      setMetrics(null);
       canvas?.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
     };
   }, [streamingId]);
@@ -139,10 +160,21 @@ export function Stream() {
           )}
           {isStreaming && (
             <span style={{ color: '#666', fontSize: '13px' }}>
-              {connected ? `${fps} FPS` : 'Подключение…'}
+              {connected ? `${fps} FPS в браузере` : 'Подключение…'}
             </span>
           )}
         </div>
+
+        {isStreaming && metrics && (
+          <div className="stream-metrics">
+            <span><b>{metrics.input_fps}</b> FPS вход</span>
+            <span><b>{metrics.processing_fps}</b> FPS анализ</span>
+            <span className={metrics.latency_p95_ms <= 300 ? 'metric-good' : 'metric-bad'}>
+              <b>{metrics.latency_ms} мс</b> задержка (p95 {metrics.latency_p95_ms} мс)
+            </span>
+            <span><b>{metrics.dropped_frames}</b> устаревших кадров отброшено</span>
+          </div>
+        )}
 
         {error && (
           <p style={{ color: '#e74c3c', fontSize: '14px', marginBottom: '10px' }}>{error}</p>
