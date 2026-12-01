@@ -1,15 +1,17 @@
 """
 StreamManager — воркеры обработки видео, по одному на камеру.
 
-Pipeline на каждый кадр:
-  1. InsightFace.get(frame_rgb)      — детекция + ArcFace-эмбеддинги
-  2. norm_crop → EmotionCNN          — классификация эмоции
+Pipeline на каждый свежий кадр:
+  1. InsightFace.get(frame_bgr)      — детекция + ArcFace-эмбеддинги
+  2. expanded crop → EmotionCNN      — классификация и EMA-сглаживание эмоции
   3. draw_result                     — аннотация на PIL
   4. cv2.imencode → JPEG             — кладётся в latest_frame
   5. WebSocket-клиенты забирают последний JPEG (см. routers/stream.py)
 """
 import logging
 import threading
+import time
+from collections import deque
 from datetime import datetime
 from typing import Optional
 
@@ -24,6 +26,8 @@ from app.models.db_models import EmotionDetection, Person, PersonPhoto
 from app.models.emotion_cnn import CLASS_NAMES, draw_result, get_emotion_model, predict_emotion
 from app.quality import QualityResult, face_quality
 from app.services import face_recognizer as fr
+from app.services.emotion_smoothing import EmotionSmoother
+from app.services.latest_frame import LatestFrameReader
 from app.storage import remove_file, save_face_crop
 
 logger = logging.getLogger(__name__)
@@ -32,8 +36,37 @@ _DB_SAVE_INTERVAL = 2.0
 _ENROLL_INTERVAL = 30.0        # как часто докидываем фото уже известному человеку
 _COSINE_THRESHOLD = 0.45
 _JPEG_QUALITY = 75
-_READ_RETRY_DELAY = 0.1        # пауза между неудачными чтениями кадра
-_MAX_READ_FAILURES = 100       # ~10 с подряд без кадра → завершаем воркер
+
+
+class _PipelineMetrics:
+    def __init__(self) -> None:
+        self.started_at = time.monotonic()
+        self.processed = 0
+        self.dropped = 0
+        self.faces = 0
+        self.latencies_ms: deque[float] = deque(maxlen=120)
+        self._lock = threading.Lock()
+
+    def record(self, skipped: int, latency_ms: float, faces: int) -> None:
+        with self._lock:
+            self.processed += 1
+            self.dropped += max(skipped, 0)
+            self.faces = faces
+            self.latencies_ms.append(latency_ms)
+
+    def snapshot(self, input_fps: float = 0.0) -> dict:
+        with self._lock:
+            values = list(self.latencies_ms)
+            elapsed = max(time.monotonic() - self.started_at, 1e-6)
+            return {
+                "input_fps": round(input_fps, 1),
+                "processing_fps": round(self.processed / elapsed, 1),
+                "latency_ms": round(float(np.median(values)), 1) if values else 0.0,
+                "latency_p95_ms": round(float(np.percentile(values, 95)), 1) if values else 0.0,
+                "dropped_frames": self.dropped,
+                "processed_frames": self.processed,
+                "faces": self.faces,
+            }
 
 
 def _find_person(db, embedding: np.ndarray) -> Optional[int]:
@@ -90,15 +123,28 @@ class StreamWorker:
 
         self._frame_w = 0
         self._frame_h = 0
+        self._reader: Optional[LatestFrameReader] = None
+        self._last_input_fps = 0.0
+        self._metrics = _PipelineMetrics()
+        self._smoother = EmotionSmoother(
+            alpha=settings.EMOTION_SMOOTHING_ALPHA,
+            ttl=settings.EMOTION_TRACK_TTL_SECONDS,
+            iou_threshold=settings.EMOTION_TRACK_IOU_THRESHOLD,
+        )
 
 
     def start(self) -> None:
         self._stop_event.clear()
+        self.error = None
         self._thread = threading.Thread(
             target=self._run, daemon=True, name=f"stream-{self.camera_id}"
         )
-        self._thread.start()
         self.is_running = True
+        try:
+            self._thread.start()
+        except Exception:
+            self.is_running = False
+            raise
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -111,6 +157,10 @@ class StreamWorker:
     def get_latest_frame(self) -> Optional[bytes]:
         with self._jpeg_lock:
             return self._latest_jpeg
+
+    def metrics(self) -> dict:
+        input_fps = self._reader.input_fps if self._reader else self._last_input_fps
+        return self._metrics.snapshot(input_fps)
 
     def _capture_url(self):
         if self.camera_type == "usb":
@@ -138,11 +188,25 @@ class StreamWorker:
             self.is_running = False
 
     def _open_capture(self) -> "Optional[cv2.VideoCapture]":
-        cap = cv2.VideoCapture(self._capture_url())
+        source = self._capture_url()
+        cap = cv2.VideoCapture()
+        params: list[int] = []
+        if self.camera_type != "usb":
+            if hasattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC"):
+                params.extend([cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, settings.CAPTURE_OPEN_TIMEOUT_MS])
+            if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
+                params.extend([cv2.CAP_PROP_READ_TIMEOUT_MSEC, settings.CAPTURE_READ_TIMEOUT_MS])
+        opened = cap.open(source, cv2.CAP_ANY, params) if params else cap.open(source)
+        if not opened and params:
+            # Some OpenCV backends reject timeout parameters. Keep compatibility
+            # with those sources while using real backend timeouts where supported.
+            cap.release()
+            cap = cv2.VideoCapture(source)
         if not cap.isOpened():
             self.error = "Cannot open camera"
             self.is_running = False
             return None
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, settings.CAPTURE_BUFFER_SIZE)
         self._frame_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         self._frame_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         return cap
@@ -155,28 +219,46 @@ class StreamWorker:
             return
 
         state = _LoopState()
-        read_failures = 0
+        file_fps = cap.get(cv2.CAP_PROP_FPS) if self.camera_type == "file" else None
+        if self.camera_type == "file" and (not file_fps or file_fps <= 0):
+            file_fps = 25.0
+        reader = LatestFrameReader(
+            cap,
+            self._stop_event,
+            target_fps=file_fps,
+            max_failures=1 if self.camera_type == "file" else 100,
+            eof_is_error=self.camera_type != "file",
+        )
+        self._reader = reader
+        reader.start()
+        last_sequence = 0
         try:
             while not self._stop_event.is_set():
-                ret, frame = cap.read()
-                if not ret:
-                    read_failures += 1
-                    if read_failures >= _MAX_READ_FAILURES:
-                        self.error = "Camera stream ended or unavailable"
+                captured = reader.get_after(last_sequence)
+                if captured is None:
+                    if reader.error:
+                        self.error = reader.error
                         break
-                    self._stop_event.wait(_READ_RETRY_DELAY)
+                    if reader.finished:
+                        break
                     continue
-
-                read_failures = 0
-                self._process_frame(frame, bundle, state)
+                skipped = captured.sequence - last_sequence - 1
+                last_sequence = captured.sequence
+                faces = self._process_frame(captured.image, bundle, state)
+                latency_ms = (time.monotonic() - captured.captured_at) * 1000.0
+                self._metrics.record(skipped, latency_ms, faces)
         finally:
             state.close()
-            cap.release()
+            self._stop_event.set()
+            reader.join()
+            self._last_input_fps = reader.input_fps
+            self._reader = None
 
-    def _process_frame(self, frame: np.ndarray, bundle, state: "_LoopState") -> None:
+    def _process_frame(self, frame: np.ndarray, bundle, state: "_LoopState") -> int:
         model, transform, device = bundle
+        self._frame_h, self._frame_w = frame.shape[:2]
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        faces = fr.get_faces(rgb)
+        faces = fr.get_faces(frame)
 
         now = datetime.utcnow().timestamp()
         do_save = (now - state.last_db_save) >= _DB_SAVE_INTERVAL
@@ -190,11 +272,12 @@ class StreamWorker:
                 if box is None:
                     continue
 
-                aligned = self._align_face(rgb, face, box)
-                if aligned is None:
+                face_crop = self._prepare_face(rgb, box)
+                if face_crop is None:
                     continue
 
-                probs = predict_emotion(aligned, model, transform, device)
+                probs = predict_emotion(face_crop, model, transform, device)
+                _, probs = self._smoother.update(box, probs)
                 emotion = CLASS_NAMES[int(probs.argmax())]
                 confidence = float(probs.max())
 
@@ -209,6 +292,7 @@ class StreamWorker:
             self._commit(state, now)
 
         self._store_jpeg(frame)
+        return len(faces)
 
     def _clamp_bbox(self, bbox) -> Optional[tuple[int, int, int, int]]:
         x1, y1, x2, y2 = (int(v) for v in bbox)
@@ -218,16 +302,17 @@ class StreamWorker:
             return None
         return x1, y1, x2, y2
 
-    def _align_face(self, rgb: np.ndarray, face, box: tuple[int, int, int, int]) -> Optional[np.ndarray]:
-        from insightface.utils.face_align import norm_crop
-        try:
-            return norm_crop(rgb, face.kps, image_size=112)
-        except Exception:
-            x1, y1, x2, y2 = box
-            crop = rgb[y1:y2, x1:x2]
-            if crop.size == 0:
-                return None
-            return cv2.resize(crop, (112, 112))
+    def _prepare_face(
+        self, rgb: np.ndarray, box: tuple[int, int, int, int]
+    ) -> Optional[np.ndarray]:
+        """Expanded square crop used identically by live inference and datasets."""
+        x1, y1, x2, y2 = box
+        side = max(x2 - x1, y2 - y1) * (1.0 + 2.0 * settings.EMOTION_FACE_MARGIN)
+        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        nx1, ny1 = max(0, int(cx - side / 2)), max(0, int(cy - side / 2))
+        nx2, ny2 = min(self._frame_w, int(cx + side / 2)), min(self._frame_h, int(cy + side / 2))
+        crop = rgb[ny1:ny2, nx1:nx2]
+        return crop if crop.size else None
 
     def _save_detection(
         self, state: "_LoopState", frame: np.ndarray,
@@ -375,8 +460,8 @@ class StreamManager:
     def status(self, camera_id: int) -> dict:
         w = self._workers.get(camera_id)
         if w is None:
-            return {"is_streaming": False, "error": None}
-        return {"is_streaming": w.is_running, "error": w.error}
+            return {"is_streaming": False, "error": None, "metrics": None}
+        return {"is_streaming": w.is_running, "error": w.error, "metrics": w.metrics()}
 
     def stop_all(self) -> None:
         with self._lock:

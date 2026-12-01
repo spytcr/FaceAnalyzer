@@ -22,7 +22,8 @@ def _preload_models() -> None:
     from app.services.face_recognizer import _get_analyzer
     from app.models.emotion_cnn import get_emotion_model
     logger.info("Загрузка InsightFace buffalo_l…")
-    _get_analyzer()
+    if _get_analyzer() is None:
+        raise RuntimeError("InsightFace failed to initialize")
     logger.info("Загрузка EmotionCNN…")
     get_emotion_model()
     logger.info("Модели готовы.")

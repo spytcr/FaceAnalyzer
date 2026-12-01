@@ -1,14 +1,13 @@
 """
 EmotionCNN v3 — модель, препроцессинг и инференс.
 
-Детекция лиц и выравнивание вынесены в InsightFace (face_recognizer.py).
+Детекция лиц вынесена в InsightFace (face_recognizer.py).
 Этот модуль отвечает за:
   - архитектуру сети
-  - препроцессинг aligned-кропа (112×112 RGB → 75×75 grayscale + CLAHE)
+  - единый препроцессинг для training/inference (grayscale, без CLAHE)
   - предсказание эмоции
   - отрисовку результата на кадре
 """
-import cv2
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -21,6 +20,31 @@ from app.lazy import Lazy
 
 
 # Архитектура
+
+class RealWorldEmotionModel:
+    """AffectNet/VGAF classifier adapted to the six product classes."""
+
+    def __init__(self, model_name: str, surprise_gain: float = 1.0):
+        from emotiefflib.facial_analysis import EmotiEffLibRecognizer
+
+        self.recognizer = EmotiEffLibRecognizer(engine="onnx", model_name=model_name)
+        self.surprise_gain = surprise_gain
+
+    def predict_proba(self, face_rgb: np.ndarray) -> np.ndarray:
+        _, scores = self.recognizer.predict_emotions(face_rgb, logits=False)
+        raw = np.asarray(scores[0], dtype=np.float32)
+        if raw.shape != (8,):
+            raise RuntimeError(f"Expected 8 emotion scores, got {raw.shape}")
+        # AffectNet order: anger, contempt, disgust, fear, happiness, neutral,
+        # sadness, surprise. There is no contempt class in the product; it is
+        # discarded. Disgust is merged into the closest available class, anger.
+        result = np.array(
+            [raw[0] + raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]],
+            dtype=np.float32,
+        )
+        result[5] *= self.surprise_gain
+        total = float(result.sum())
+        return result / total if total > 0 else np.full(6, 1 / 6, dtype=np.float32)
 
 class ConvBlock(nn.Module):
     def __init__(self, in_channels, out_channels, dropout=0.25):
@@ -71,27 +95,51 @@ class EmotionCNN(nn.Module):
         return self.classifier(x)
 
 
+def build_emotion_model(
+    architecture: str = "emotion_cnn_v3", num_classes: int = 6, pretrained: bool = False,
+) -> nn.Module:
+    """Build the legacy CNN or a transfer-learning ResNet-18.
+
+    ResNet's RGB stem is converted to grayscale by averaging its pretrained
+    weights, preserving useful low-level filters while keeping one canonical
+    input representation for both old and new models.
+    """
+    if architecture == "emotion_cnn_v3":
+        return EmotionCNN(num_classes=num_classes)
+    if architecture == "resnet18":
+        from torchvision.models import ResNet18_Weights, resnet18
+        weights = ResNet18_Weights.DEFAULT if pretrained else None
+        model = resnet18(weights=weights)
+        old_conv = model.conv1
+        model.conv1 = nn.Conv2d(
+            1, old_conv.out_channels, old_conv.kernel_size, old_conv.stride,
+            old_conv.padding, bias=False,
+        )
+        if pretrained:
+            with torch.no_grad():
+                model.conv1.weight.copy_(old_conv.weight.mean(dim=1, keepdim=True))
+        model.fc = nn.Linear(model.fc.in_features, num_classes)
+        return model
+    raise ValueError(f"Unsupported emotion model architecture: {architecture}")
+
+
 # Препроцессинг
 
-class _CLAHETransform:
-    """CLAHE на одноканальном PIL-изображении (mode='L')."""
-    def __init__(self, clip_limit: float = 2.0, tile_size: tuple = (4, 4)):
-        self._clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=tile_size)
-
-    def __call__(self, img: Image.Image) -> Image.Image:
-        arr = np.array(img, dtype=np.uint8)
-        return Image.fromarray(self._clahe.apply(arr))
-
-
-def _build_transform(mean: float, std: float) -> transforms.Compose:
+def build_transform(
+    mean: float, std: float, input_size: int = 75, augment: bool = False,
+) -> transforms.Compose:
     """
-    Принимает PIL RGB-изображение (aligned crop 112×112 из InsightFace).
-    Возвращает нормализованный тензор [1, 75, 75].
+    Принимает PIL RGB-кроп и возвращает [1, input_size, input_size].
     """
+    augmentation = [
+        transforms.RandomHorizontalFlip(),
+        transforms.RandomRotation(8),
+        transforms.ColorJitter(brightness=0.15, contrast=0.15),
+    ] if augment else []
     return transforms.Compose([
-        transforms.Grayscale(1),          # RGB → L (одноканальный)
-        _CLAHETransform(clip_limit=2.0),  # выравнивание контраста
-        transforms.Resize((75, 75)),
+        transforms.Grayscale(1),
+        *augmentation,
+        transforms.Resize((input_size, input_size)),
         transforms.ToTensor(),            # [1, 75, 75] float в [0, 1]
         transforms.Normalize([mean], [std]),
     ])
@@ -100,12 +148,14 @@ def _build_transform(mean: float, std: float) -> transforms.Compose:
 # Инференс
 
 def predict_emotion(
-    aligned_rgb: np.ndarray,          # 112×112 uint8 RGB (от InsightFace norm_crop)
-    model: "EmotionCNN",
+    aligned_rgb: np.ndarray,          # uint8 RGB face crop
+    model: nn.Module,
     transform: transforms.Compose,
     device: torch.device,
 ) -> np.ndarray:
     """Возвращает вектор вероятностей shape (num_classes,)."""
+    if isinstance(model, RealWorldEmotionModel):
+        return model.predict_proba(aligned_rgb)
     pil = Image.fromarray(aligned_rgb)
     tensor = transform(pil).unsqueeze(0).to(device)
     with torch.no_grad():
@@ -162,19 +212,35 @@ def draw_result(
 
 # Ленивая загрузка
 
-def _load_model() -> tuple["EmotionCNN", transforms.Compose, torch.device]:
+def _load_model() -> tuple[nn.Module, transforms.Compose, torch.device]:
     from app.config import settings
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if settings.EMOTION_BACKEND == "emotiefflib":
+        return (
+            RealWorldEmotionModel(settings.EMOTION_MODEL, settings.EMOTION_SURPRISE_GAIN),
+            None,
+            torch.device("cpu"),
+        )
+    if settings.EMOTION_BACKEND != "checkpoint":
+        raise ValueError(f"Unsupported EMOTION_BACKEND: {settings.EMOTION_BACKEND}")
+    if torch.cuda.is_available():
+        device = torch.device("cuda")
+    elif torch.backends.mps.is_available():
+        device = torch.device("mps")
+    else:
+        device = torch.device("cpu")
     ckpt = torch.load(settings.MODEL_CHECKPOINT, map_location=device, weights_only=False)
-    model = EmotionCNN(num_classes=len(CLASS_NAMES)).to(device)
+    architecture = ckpt.get("architecture", "emotion_cnn_v3")
+    model = build_emotion_model(architecture, num_classes=len(CLASS_NAMES)).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()
-    transform = _build_transform(float(ckpt["mean"]), float(ckpt["std"]))
+    transform = build_transform(
+        float(ckpt["mean"]), float(ckpt["std"]), int(ckpt.get("input_size", 75))
+    )
     return model, transform, device
 
 
 _emotion_model = Lazy(_load_model)
 
 
-def get_emotion_model() -> tuple["EmotionCNN", transforms.Compose, torch.device]:
+def get_emotion_model() -> tuple[nn.Module, transforms.Compose, torch.device]:
     return _emotion_model.get()

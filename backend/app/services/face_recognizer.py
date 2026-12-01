@@ -2,7 +2,7 @@
 InsightFace ArcFace враппер.
 
 Предоставляет:
-  get_faces(frame_rgb)      → список Face-объектов InsightFace
+  get_faces(frame_bgr)      → список Face-объектов InsightFace
   extract_face(path)        → (face, crop_bgr, embedding) или None
 
 Модель buffalo_l скачивается автоматически при первом запуске в ~/.insightface/.
@@ -25,6 +25,9 @@ def _load_analyzer():
         ctx_id = 0 if torch.cuda.is_available() else -1
         fa = FaceAnalysis(
             name="buffalo_l",
+            # buffalo_l also contains age/gender and 2d/3d landmark models.
+            # They are not used by this application and cost CPU/GPU time.
+            allowed_modules=["detection", "recognition"],
             providers=(
                 ["CUDAExecutionProvider", "CPUExecutionProvider"]
                 if ctx_id == 0
@@ -46,7 +49,7 @@ def _get_analyzer():
     return _analyzer.get()
 
 
-def get_faces(frame_rgb: np.ndarray) -> list:
+def get_faces(frame_bgr: np.ndarray) -> list:
     """
     Детектирует лица на кадре.
     Возвращает список InsightFace Face-объектов с атрибутами:
@@ -58,7 +61,8 @@ def get_faces(frame_rgb: np.ndarray) -> list:
     fa = _get_analyzer()
     if fa is None:
         return []
-    return fa.get(frame_rgb)
+    # FaceAnalysis follows OpenCV convention and expects BGR, not RGB.
+    return fa.get(frame_bgr)
 
 
 def extract_face(image_path: str) -> Optional[tuple]:
@@ -76,8 +80,7 @@ def extract_face(image_path: str) -> Optional[tuple]:
     if img_bgr is None:
         logger.warning("Не удалось прочитать: %s", image_path)
         return None
-    rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
-    faces = fa.get(rgb)
+    faces = fa.get(img_bgr)
     if not faces:
         logger.debug("Лицо не найдено на: %s", image_path)
         return None

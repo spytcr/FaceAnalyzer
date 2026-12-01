@@ -7,7 +7,10 @@ _ROOT = Path(__file__).parent.parent
 class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/emotion_db"
     SYNC_DATABASE_URL: str = "postgresql+psycopg2://postgres:postgres@localhost:5432/emotion_db"
-    MODEL_CHECKPOINT: str = str(_ROOT / "emotion_cnn_v3.pth")
+    MODEL_CHECKPOINT: str = str(_ROOT / "emotion_resnet18.pth")
+    EMOTION_BACKEND: str = "emotiefflib"
+    EMOTION_MODEL: str = "enet_b0_8_best_vgaf"
+    EMOTION_SURPRISE_GAIN: float = 1.5
     UPLOADS_DIR: str = str(_ROOT / "uploads")
     UNRECOGNIZED_DIR: str = str(_ROOT / "unrecognized")
     CORS_ORIGINS: list[str] = [
@@ -22,6 +25,17 @@ class Settings(BaseSettings):
     # Потолок авто-захваченных фото на человека; лишние вытесняются по quality.
     # Загруженные вручную (source="uploaded") под лимит не попадают.
     CAPTURED_PHOTO_CAP: int = 5
+
+    # Real-time pipeline. Reader continuously replaces one frame slot, so slow
+    # inference never builds an unbounded queue of stale frames.
+    CAPTURE_BUFFER_SIZE: int = 1
+    CAPTURE_OPEN_TIMEOUT_MS: int = 5_000
+    CAPTURE_READ_TIMEOUT_MS: int = 2_000
+    EMOTION_FACE_MARGIN: float = 0.22
+    EMOTION_SMOOTHING_ALPHA: float = 0.35
+    EMOTION_TRACK_TTL_SECONDS: float = 1.5
+    EMOTION_TRACK_IOU_THRESHOLD: float = 0.25
+    MAX_UPLOAD_BYTES: int = 10 * 1024 * 1024
 
     model_config = {"env_file": ".env"}
 

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from contextlib import suppress
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -38,6 +39,7 @@ async def ws_stream(websocket: WebSocket, camera_id: int):
     await websocket.accept()
 
     last_frame: bytes | None = None
+    client_event = asyncio.create_task(websocket.receive())
     try:
         while True:
             frame = stream_manager.get_latest_frame(camera_id)
@@ -48,9 +50,20 @@ async def ws_stream(websocket: WebSocket, camera_id: int):
                 await websocket.send_bytes(frame)
                 last_frame = frame
 
-            await asyncio.sleep(_WS_SLEEP)
+            done, _ = await asyncio.wait({client_event}, timeout=_WS_SLEEP)
+            if client_event in done:
+                message = client_event.result()
+                if message["type"] == "websocket.disconnect":
+                    break
+                client_event = asyncio.create_task(websocket.receive())
 
     except WebSocketDisconnect:
         pass
+    except asyncio.CancelledError:
+        raise
     except Exception:
         logger.debug("WS stream for camera %d closed", camera_id, exc_info=True)
+    finally:
+        client_event.cancel()
+        with suppress(asyncio.CancelledError):
+            await client_event

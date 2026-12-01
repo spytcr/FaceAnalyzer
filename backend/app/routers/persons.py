@@ -1,7 +1,7 @@
 import asyncio
-import shutil
 from pathlib import Path
 
+import aiofiles
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -31,26 +31,42 @@ def _analyze_upload(path: str):
 
 async def _add_uploaded_photo(
     db: AsyncSession, person_id: int, photo: UploadFile, idx: int,
-) -> None:
+) -> str:
     """Загруженные вручную фото активны сразу — пользователь сам отобрал их как
     эталоны. У авто-захвата политика строже, см. stream_manager._add_captured_photo."""
     uploads_dir = Path(settings.UPLOADS_DIR) / str(person_id)
     uploads_dir.mkdir(parents=True, exist_ok=True)
     safe_name = Path(photo.filename).name if photo.filename else "photo.jpg"
     img_path = uploads_dir / f"{idx}_{safe_name}"
-    with open(img_path, "wb") as f:
-        shutil.copyfileobj(photo.file, f)
+    total = 0
+    try:
+        async with aiofiles.open(img_path, "wb") as f:
+            while chunk := await photo.read(1024 * 1024):
+                total += len(chunk)
+                if total > settings.MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Photo is too large")
+                await f.write(chunk)
 
-    loop = asyncio.get_running_loop()
-    analyzed = await loop.run_in_executor(None, _analyze_upload, str(img_path))
+        if total == 0:
+            raise HTTPException(status_code=422, detail="Photo is empty")
 
-    photo_row = PersonPhoto(person_id=person_id, image_path=str(img_path), source="uploaded", is_active=True)
-    if analyzed is not None:
+        loop = asyncio.get_running_loop()
+        analyzed = await loop.run_in_executor(None, _analyze_upload, str(img_path))
+        if analyzed is None:
+            raise HTTPException(status_code=422, detail="No face found in photo")
+
         emb, q = analyzed
+        photo_row = PersonPhoto(
+            person_id=person_id, image_path=str(img_path), source="uploaded", is_active=True,
+        )
         photo_row.face_embedding = emb.tolist()
         photo_row.quality, photo_row.det_score = q.quality, q.det_score
         photo_row.sharpness, photo_row.frontality, photo_row.face_px = q.sharpness, q.frontality, q.face_px
-    db.add(photo_row)
+        db.add(photo_row)
+        return str(img_path)
+    except Exception:
+        remove_file(str(img_path))
+        raise
 
 
 def _photo_dict(p: PersonPhoto) -> dict:
@@ -106,12 +122,22 @@ async def create_person(
     photos: list[UploadFile] = File(default=[]),
     db: AsyncSession = Depends(get_db),
 ):
+    username = username.strip()
+    if not username:
+        raise HTTPException(status_code=422, detail="Name must not be empty")
     person = Person(name=username)
     db.add(person)
     await db.flush()
-    for idx, photo in enumerate(photos):
-        await _add_uploaded_photo(db, person.id, photo, idx)
-    await db.commit()
+    saved_paths: list[str] = []
+    try:
+        for idx, photo in enumerate(photos):
+            saved_paths.append(await _add_uploaded_photo(db, person.id, photo, idx))
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        for path in saved_paths:
+            remove_file(path)
+        raise
     return {"id": person.id, "name": person.name}
 
 
