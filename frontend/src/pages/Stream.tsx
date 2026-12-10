@@ -68,8 +68,14 @@ export function Stream() {
     ws.binaryType = 'arraybuffer';
 
     let framesThisSecond = 0;
+    let received = 0;
+    let displayed = 0;
+    let disposed = false;
+    let lastFpsUpdate = performance.now();
     const fpsTimer = setInterval(() => {
-      setFps(framesThisSecond);
+      const now = performance.now();
+      setFps(Math.round(framesThisSecond * 1000 / (now - lastFpsUpdate)));
+      lastFpsUpdate = now;
       framesThisSecond = 0;
     }, 1000);
     const metricsTimer = setInterval(async () => {
@@ -86,19 +92,24 @@ export function Stream() {
     ws.onclose = () => setConnected(false);
 
     ws.onmessage = (e: MessageEvent<ArrayBuffer>) => {
-      framesThisSecond++;
+      const sequence = ++received;
       const objectUrl = URL.createObjectURL(new Blob([e.data], { type: 'image/jpeg' }));
       const img = new Image();
       // Освобождаем blob в обеих ветках — иначе битый кадр течёт памятью.
       const release = () => URL.revokeObjectURL(objectUrl);
 
       img.onload = () => {
-        if (canvas) {
+        if (!disposed && sequence > displayed && canvas) {
           if (canvas.width !== img.width || canvas.height !== img.height) {
             canvas.width = img.width;
             canvas.height = img.height;
           }
-          canvas.getContext('2d')?.drawImage(img, 0, 0);
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0);
+            displayed = sequence;
+            framesThisSecond++;
+          }
         }
         release();
       };
@@ -107,6 +118,7 @@ export function Stream() {
     };
 
     return () => {
+      disposed = true;
       clearInterval(fpsTimer);
       clearInterval(metricsTimer);
       ws.close();
@@ -174,7 +186,7 @@ export function Stream() {
             <span className={metrics.latency_p95_ms <= 300 ? 'metric-good' : 'metric-bad'}>
               <b>{metrics.latency_ms} мс</b> задержка (p95 {metrics.latency_p95_ms} мс)
             </span>
-            <span><b>{metrics.dropped_frames}</b> устаревших кадров отброшено</span>
+            <span><b>{metrics.dropped_frames}</b> кадров пропущено при анализе</span>
           </div>
         )}
 

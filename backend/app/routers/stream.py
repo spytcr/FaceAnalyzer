@@ -52,14 +52,15 @@ async def _stream(websocket: WebSocket, camera_id: int, mirror: bool):
         client_event = asyncio.create_task(websocket.receive())
         try:
             while stream_manager.is_streaming(camera_id):
-                item = latest(camera_id)
+                deadline = loop.time() + _WS_SLEEP
+                item = latest(camera_id) if mirror else await asyncio.to_thread(latest, camera_id)
                 if item is not None and item is not previous:
                     await send(item)
                     previous = item
                     last_update = loop.time()
                 elif mirror and loop.time() - last_update > 15:
                     break
-                done, _ = await asyncio.wait({client_event}, timeout=_WS_SLEEP)
+                done, _ = await asyncio.wait({client_event}, timeout=max(0, deadline - loop.time()))
                 if client_event in done:
                     if client_event.result()["type"] == "websocket.disconnect":
                         return

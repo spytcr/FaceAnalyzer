@@ -25,10 +25,10 @@ def _load_analyzer():
         from insightface.app import FaceAnalysis
         ctx_id = 0 if torch.cuda.is_available() else -1
         options = {}
-        if settings.MIRROR_ONLY and ctx_id < 0:
+        if ctx_id < 0:
             import onnxruntime as ort
             session = ort.SessionOptions()
-            session.intra_op_num_threads = 2
+            session.intra_op_num_threads = 2 if settings.MIRROR_ONLY else 4
             session.add_session_config_entry("session.intra_op.allow_spinning", "0")
             options["sess_options"] = session
         fa = FaceAnalysis(
@@ -72,7 +72,7 @@ def get_faces(frame_bgr: np.ndarray, *, embeddings: bool = True) -> list:
         return []
     if not embeddings:
         from insightface.app.common import Face
-        boxes, points = fa.det_model.detect(frame_bgr, input_size=(480, 480))
+        boxes, points = fa.det_model.detect(frame_bgr, input_size=(480, 480) if settings.MIRROR_ONLY else None)
         return [
             Face(bbox=box[:4], det_score=box[4], kps=points[i] if points is not None else None)
             for i, box in enumerate(boxes)

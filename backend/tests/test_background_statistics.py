@@ -1,3 +1,4 @@
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -20,7 +21,7 @@ def test_statistics_sampling_with_no_video_subscribers(monkeypatch, mirror_only)
 
     # Two frames in the same sampling interval. Neither requests a JPEG.
     for _ in range(2):
-        worker._process_frame(frame, (None, None, None), state)
+        worker._process_frame(frame, (None, None, None), state, time.monotonic())
 
     assert worker.get_latest_frame() is None
     if mirror_only:
