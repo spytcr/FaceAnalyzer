@@ -3,10 +3,11 @@ import { Link } from 'react-router-dom'
 import { demoScene, palette, updateMasks } from '../mirror/scene'
 import type { Mask, Scene } from '../mirror/scene'
 import { paint } from '../mirror/draw'
+import { SmileWave } from '../mirror/wave'
 import { usePageVisible } from '../usePageVisible'
 import './Mirror.css'
 
-type Source = number | 'demo' | null
+type Source = number | 'demo' | 'demo-group' | null
 type Camera = { id: number; name: string }
 
 function Stage({ source, idle }: { source: Source; idle: string }) {
@@ -23,6 +24,7 @@ function Stage({ source, idle }: { source: Source; idle: string }) {
     let retry = 0
     let socket: WebSocket | null = null
     let masks: Mask[] = []
+    const wave = new SmileWave()
     let size: [number, number] = [1280, 720]
     let last = -Infinity
     let next = 0
@@ -43,7 +45,11 @@ function Stage({ source, idle }: { source: Source; idle: string }) {
     const accept = (scene: Scene, now: number) => {
       const elapsed = now-last
       const sameFrameSize = size[0] === scene.width && size[1] === scene.height
-      masks = updateMasks(elapsed < 1500 && sameFrameSize ? masks : [], scene, now, elapsed, () => ++next)
+      const continuous = elapsed < 1500 && sameFrameSize
+      const previous = continuous ? masks : []
+      if (!continuous) wave.reset()
+      masks = updateMasks(previous, scene, now, elapsed, () => ++next)
+      wave.update(masks, previous, now, last, Math.hypot(scene.width, scene.height))
       size = [scene.width, scene.height]
       last = now
       setCount(masks.length)
@@ -60,6 +66,7 @@ function Stage({ source, idle }: { source: Source; idle: string }) {
       ws.onclose = () => {
         if (disposed) return
         masks = []
+        wave.reset()
         last = -Infinity
         setCount(0)
         setStatus('Камера недоступна. Восстанавливаем связь…')
@@ -68,17 +75,19 @@ function Stage({ source, idle }: { source: Source; idle: string }) {
     }
     const started = performance.now()
     const draw = (now: number) => {
-      if (source === 'demo' && now-last > 50) accept(demoScene(now-started, width / Math.max(1, height)), now)
+      if (typeof source === 'string' && now-last > 50) {
+        accept(demoScene(now-started, width / Math.max(1, height), source === 'demo-group'), now)
+      }
       if (Number.isFinite(last) && now-last > 2000) {
         masks = []
         last = -Infinity
         setCount(0)
         setStatus('Ожидаем кадр с камеры…')
       }
-      paint(ctx, width, height, masks, size, now, last)
+      paint(ctx, width, height, masks, size, now, last, wave.rings)
       raf = requestAnimationFrame(draw)
     }
-    if (source !== 'demo') connect()
+    if (typeof source === 'number') connect()
     raf = requestAnimationFrame(draw)
     return () => {
       disposed = true
@@ -90,7 +99,7 @@ function Stage({ source, idle }: { source: Source; idle: string }) {
   }, [source])
 
   const message = source === null ? idle : status || (count === 0 ? 'Подойди и улыбнись' :
-    count === 1 ? 'Улыбнись своей маске' : 'Попробуйте улыбнуться вместе')
+    count === 1 ? 'Улыбнись своей маске' : count === 2 ? 'Попробуйте улыбнуться вместе' : 'Передайте волну улыбкой')
   return <section className="mirror-stage" aria-label="Интерактивная сцена">
     <div className="mirror-field">
       <canvas ref={canvas} aria-label="Маски участников" />
@@ -109,8 +118,10 @@ function Stage({ source, idle }: { source: Source; idle: string }) {
 export function Mirror() {
   const visible = usePageVisible()
   const [cameras, setCameras] = useState<Camera[]>([])
-  const [source, setSource] = useState<Source>(() =>
-    new URLSearchParams(location.search).get('demo') === '1' ? 'demo' : null)
+  const [source, setSource] = useState<Source>(() => {
+    const demo = new URLSearchParams(location.search).get('demo')
+    return demo === 'group' ? 'demo-group' : demo === '1' ? 'demo' : null
+  })
   const [idle, setIdle] = useState('Загружаем камеры…')
   const [refresh, setRefresh] = useState(0)
   const [fullscreen, setFullscreen] = useState(false)
@@ -124,7 +135,7 @@ export function Mirror() {
         const data: Camera[] = await res.json()
         if (abort.signal.aborted) return
         setCameras(data)
-        setSource(prev => prev === 'demo' || data.some(c => c.id === prev) ? prev : data[0]?.id ?? null)
+        setSource(prev => typeof prev === 'string' || data.some(c => c.id === prev) ? prev : data[0]?.id ?? null)
         setIdle('Добавьте камеру в настройках или включите демо')
       } catch {
         if (!abort.signal.aborted) setIdle('Сервер недоступен. Можно включить демо')
@@ -156,11 +167,14 @@ export function Mirror() {
         <h1>Зеркало <em>мимики</em></h1>
         <div className="mirror-controls">
           <label htmlFor="mirror-source">Источник</label>
-          <select id="mirror-source" value={source ?? ''} onChange={e =>
-            setSource(e.target.value === 'demo' ? 'demo' : Number(e.target.value))}>
+          <select id="mirror-source" value={source ?? ''} onChange={e => {
+            const value = e.target.value
+            setSource(value === 'demo' || value === 'demo-group' ? value : Number(value))
+          }}>
             {cameras.length === 0 && <option value="" disabled>Выберите источник</option>}
             {cameras.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             <option value="demo">Демо без камеры</option>
+            <option value="demo-group">Демо волны улыбок</option>
           </select>
           {cameras.length === 0 && <button className="mirror-reload" onClick={() => setRefresh(n => n+1)}>Обновить камеры</button>}
         </div>

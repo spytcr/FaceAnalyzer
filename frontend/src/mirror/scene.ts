@@ -62,25 +62,25 @@ export function updateMasks(previous: Mask[], scene: Scene, now: number, elapsed
   })
 }
 
-export function smilePair(masks: Mask[]): Mask[] {
-  return [...masks].sort((a, b) =>
-    (a.smilingSince ?? Infinity) - (b.smilingSince ?? Infinity) || a.id - b.id
-  ).slice(0, 2)
-}
+const groupLayout = [
+  [.17, .45], [.34, .68], [.51, .32], [.68, .64], [.84, .39],
+]
 
-// A repeatable scene for trying the installation without a connected camera.
-export function demoScene(t: number, aspect = 16 / 9): Scene {
+export function demoScene(t: number, aspect = 16 / 9, group = false): Scene {
   const width = Math.min(1280, Math.max(760, aspect * 720))
-  const cycle = t % 10000
-  const faces = [0, 1].map((i): Face => {
-    const gap = Math.min(400, width * .45)
-    const x = width / 2 + (i - .5) * gap + 34 * Math.sin(t / 1450 + 2 * i)
-    const y = 340 + 23 * Math.cos(t / 1750 + i)
-    const happy = cycle > 3200 + 750 * i && cycle < 8100
-    const expression = happy ? 'радость' : i ? 'удивление' : 'нейтрально'
+  const cycle = t % (group ? 6800 : 10000)
+  const gap = Math.min(400, width * .45)
+  const layout = group ? groupLayout : [[.5 - gap / (2 * width), 340 / 720], [.5 + gap / (2 * width), 340 / 720]]
+  const halfWidth = group ? Math.min(80, width * .075) : 130
+  const halfHeight = halfWidth * 167 / 130
+  const faces = layout.map(([cx, cy], i): Face => {
+    const x = width * cx + (group ? 10 : 34) * Math.sin(t / 1450 + 2 * i)
+    const y = 720 * cy + (group ? 10 : 23) * Math.cos(t / 1750 + i)
+    const happy = group ? cycle > 1450 + i * 165 && cycle < 4850 : cycle > 3200 + 750 * i && cycle < 8100
+    const expression = happy ? 'радость' : i % 2 ? 'удивление' : 'нейтрально'
     const scores = Object.fromEntries(expressions.map(e => [e, e === expression ? 0.95 : 0.01])) as Scores
     return {
-      box: [x - 130, y - 167, x + 130, y + 167],
+      box: [x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight],
       points: [[x - 32, y - 18], [x + 32, y - 18 + 11 * Math.sin(t / 1300 + i)], [x + 11 * Math.cos(t / 1600), y + 8]],
       scores,
     }

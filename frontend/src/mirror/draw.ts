@@ -1,5 +1,7 @@
-import { palette, smilePair } from './scene'
+import { palette } from './scene'
 import type { Mask } from './scene'
+import { radiusAt, waveDuration } from './wave'
+import type { Ring } from './wave'
 
 type Brush = CanvasRenderingContext2D
 const ink = '#292821'
@@ -132,15 +134,15 @@ function portrait(c: Brush, mask: Mask, time: number) {
 }
 
 export function paint(c: Brush, width: number, height: number, masks: Mask[], source: [number, number],
-  time: number, lastFrame: number) {
+  time: number, lastFrame: number, rings: Ring[]) {
   c.clearRect(0, 0, width, height)
   const scale = Math.min(width / source[0], height / source[1])
   if (scale <= 0) return
   c.save()
   c.translate((width-source[0]*scale)/2, (height-source[1]*scale)/2)
   c.scale(scale, scale)
-  const [a, b] = smilePair(masks)
-  if (a && b) {
+  if (masks.length === 2) {
+    const [a, b] = masks
     const midX = (a.x + b.x) / 2
     const midY = (a.y + b.y) / 2
     const start = a.smilingSince !== null && b.smilingSince !== null ? Math.max(a.smilingSince, b.smilingSince) : null
@@ -173,6 +175,18 @@ export function paint(c: Brush, width: number, height: number, masks: Mask[], so
         c.globalAlpha = 1
       }
     }
+  } else if (masks.length >= 3) {
+    c.strokeStyle = '#923d26'
+    for (const ring of rings) {
+      const progress = (time - ring.started) / waveDuration
+      if (progress < 0 || progress >= 1) continue
+      c.globalAlpha = .85 * (1 - progress) ** 2
+      c.lineWidth = (2.5 - progress) / scale
+      c.beginPath()
+      c.arc(ring.x, ring.y, radiusAt(ring, time), 0, tau)
+      c.stroke()
+    }
+    c.globalAlpha = 1
   }
   for (const mask of masks) portrait(c, mask, time)
   c.restore()
