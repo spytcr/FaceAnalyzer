@@ -12,7 +12,6 @@ import logging
 import threading
 import time
 from collections import deque
-from datetime import datetime
 from typing import Optional
 
 import cv2
@@ -97,7 +96,7 @@ class _LoopState:
     """Изменяемое состояние цикла обработки одного воркера."""
     def __init__(self):
         self.db = SyncSessionLocal()
-        self.last_db_save = datetime.utcnow().timestamp()
+        self.last_db_save = time.monotonic()
         self.last_enroll: dict[int, float] = {}
 
     def close(self) -> None:
@@ -120,6 +119,7 @@ class StreamWorker:
 
         self._latest_jpeg: Optional[bytes] = None
         self._last_jpeg_request = float("-inf")
+        self._last_scene_request = float("-inf")
         self._latest_scene: Optional[dict] = None
         self._jpeg_lock = threading.Lock()
 
@@ -159,6 +159,7 @@ class StreamWorker:
 
     def get_latest_scene(self) -> Optional[dict]:
         with self._jpeg_lock:
+            self._last_scene_request = time.monotonic()
             return self._latest_scene
 
     def get_latest_frame(self) -> Optional[bytes]:
@@ -259,6 +260,11 @@ class StreamWorker:
                 last_sequence = captured.sequence
                 next_analysis = time.monotonic() + interval
                 faces = self._process_frame(captured.image, bundle, state)
+                if not settings.MIRROR_ONLY and self.camera_type != "file":
+                    with self._jpeg_lock:
+                        last_view = max(self._last_scene_request, self._last_jpeg_request)
+                    if time.monotonic() - last_view >= 1:
+                        next_analysis = state.last_db_save + _DB_SAVE_INTERVAL
                 latency_ms = (time.monotonic() - captured.captured_at) * 1000.0
                 self._metrics.record(skipped, latency_ms, faces)
         finally:
@@ -274,11 +280,11 @@ class StreamWorker:
         faces = fr.get_faces(frame, embeddings=not settings.MIRROR_ONLY)
         # A video subscriber polls every 40 ms. The mirror only polls for geometry.
         with self._jpeg_lock:
-            render_video = not settings.MIRROR_ONLY or time.monotonic() - self._last_jpeg_request < 1
+            render_video = time.monotonic() - self._last_jpeg_request < 1
             if not render_video:
                 self._latest_jpeg = None
 
-        now = datetime.utcnow().timestamp()
+        now = time.monotonic()
         do_save = not settings.MIRROR_ONLY and (now - state.last_db_save) >= _DB_SAVE_INTERVAL
         scene_faces = []
 
