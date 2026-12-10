@@ -2,117 +2,174 @@ import { palette, smilePair } from './scene'
 import type { Mask } from './scene'
 
 type Brush = CanvasRenderingContext2D
-const tau = 2 * Math.PI
+const ink = '#292821'
+const paper = '#fff3d4'
+const tau = Math.PI * 2
 
-function dot(c: Brush, x: number, y: number, radius: number) {
+// Two silhouettes drawn in a 100 × 128 block. Reuse the cuts on every frame.
+const plates = [
+  new Path2D('M-46 -41 Q-43 -61 -23 -64 Q3 -70 30 -60 L45 -48 Q51 -26 45 3 L39 35 Q26 57 5 65 L-10 62 Q-30 52 -41 31 L-48 5 Z'),
+  new Path2D('M-44 -46 Q-30 -64 -5 -64 Q27 -66 43 -45 L49 -16 L45 20 Q39 42 17 58 L3 66 Q-17 63 -33 46 L-45 21 L-49 -10 Z'),
+]
+const shadow = new Path2D('M19 -72 Q50 -38 34 -15 L24 -3 L37 -8 Q43 12 23 32 Q31 47 0 70 L55 69 L57 -72 Z')
+const bridge = new Path2D('M-1 -18 Q2 -10 1 -2 L-5 17 Q0 21 9 15 L4 14 Z')
+const eye = new Path2D('M-12 0 Q-3 -9 11 -2 Q4 7 -5 5 Z')
+const almond = new Path2D('M-12 0 Q-2 -12 11 0 Q3 11 -6 6 Z')
+const lid = new Path2D('M-12 2 Q-4 -9 10 -3 Q-3 -4 -10 4 Z')
+
+function oval(c: Brush, x: number, y: number, rx: number, ry: number) {
   c.beginPath()
-  c.arc(x, y, radius, 0, tau)
+  c.ellipse(x, y, rx, ry, 0, 0, tau)
   c.fill()
 }
 
-// Curved rows of light follow a tapered head, with relief at the cheeks, sockets and nose.
-function portrait(c: Brush, mask: Mask, t: number) {
+function portrait(c: Brush, mask: Mask, time: number) {
+  const shape = plates[mask.id % plates.length]
+  const e = mask.expression
+  const happy = e === 'радость'
+  const wide = e === 'удивление' || e === 'страх'
   c.save()
   c.translate(mask.x, mask.y)
   c.rotate(mask.tilt)
-  c.scale(mask.w / 2, mask.h / 2)
-  const color = palette[mask.expression]
-  const halo = c.createRadialGradient(0, 0, 0.1, 0, 0, 1.65)
-  halo.addColorStop(0, color + '21')
-  halo.addColorStop(1, color + '00')
-  c.fillStyle = halo
-  c.fillRect(-1.7, -1.7, 3.4, 3.4)
-  c.lineWidth = 0.009
-  c.strokeStyle = c.fillStyle = color
-  const turn = mask.turn * 2.4
-  for (let row = 1; row < 40; row++) {
-    const lat = row * Math.PI / 40
-    const y = -Math.cos(lat)
-    const ring = Math.sin(lat)
-    const jaw = 1 - 0.27 * Math.max(y, 0)
-    c.beginPath()
-    for (let j = 0; j <= 38; j++) {
-      const lon = -1.52 + 3.04 * j / 38
-      const x = Math.sin(lon) * ring * jaw
-      const z = Math.cos(lon) * ring
-      const nose = Math.exp(-x*x*32 - (y-0.09)**2 * 10)
-      const socket = Math.exp(-((Math.abs(x)-0.4)**2)*22 - (y+0.19)**2 * 75)
-      const px = x*Math.cos(turn) + (z + 0.32*nose - 0.14*socket)*Math.sin(turn)
-      const py = y + z*0.08 + 0.15*nose - 0.105*socket
-      if (j === 0) c.moveTo(px, py)
-      else c.lineTo(px, py)
-    }
-    c.globalAlpha = 0.26 + 0.34 * (0.5 + 0.5 * Math.cos(lat * 2 + t/1500))
-    c.stroke()
-  }
-  c.translate(Math.sin(turn) * 0.92, 0)
-  c.globalAlpha = 0.97
-  c.lineWidth = 0.028
-  c.lineCap = 'round'
-  const happy = mask.expression === 'радость'
-  const surprised = mask.expression === 'удивление'
-  for (const sign of [-1, 1]) {
-    const x = sign * 0.38
-    c.beginPath()
-    c.moveTo(x-0.14, -0.15)
-    c.quadraticCurveTo(x, happy ? -0.31 : -0.22, x+0.14, -0.15)
-    c.stroke()
-    if (!happy) dot(c, x, -0.15, surprised ? 0.05 : 0.028)
-  }
+  c.scale(mask.w / 100, mask.h / 128)
+  c.save()
+  c.translate(2.4, 2.8)
+  c.fillStyle = ink
+  c.fill(shape)
+  c.restore()
+  c.fillStyle = palette[e]
+  c.fill(shape)
+  c.save()
+  c.clip(shape)
+  c.fillStyle = ink
+  c.fill(shadow)
+
+  // Narrow cuts across the temple and cheek leave the colour of the paper visible.
+  c.strokeStyle = paper
+  c.lineWidth = 0.9
   c.beginPath()
-  if (surprised) c.ellipse(0, 0.49, 0.115, 0.135, 0, 0, tau)
-  else {
-    c.moveTo(-0.25, 0.46)
-    c.quadraticCurveTo(0, happy ? 0.77 : mask.expression === 'грусть' ? 0.32 : 0.50, 0.25, 0.46)
+  for (let i = 0; i < 9; i++) {
+    c.moveTo(-44 + i * 2.9, -38 - i * 0.9)
+    c.quadraticCurveTo(-40 + i * 3, -48 - i, -33 + i * 3.4, -52 - i * 1.1)
+  }
+  for (let i = 0; i < 7; i++) {
+    c.moveTo(29 + i * 1.7, 18 - i * 2.3)
+    c.lineTo(22 + i * 1.9, 29 - i * 2.1)
   }
   c.stroke()
+
+  c.translate(mask.turn * 32, 0)
+  c.fillStyle = ink
+  c.fill(bridge)
+  c.strokeStyle = ink
+  c.lineWidth = 1.2
+  c.beginPath()
+  c.moveTo(-38, 7)
+  c.quadraticCurveTo(-25, 4, -18, 9)
+  c.stroke()
+  for (const side of [-1, 1]) {
+    c.save()
+    c.translate(side * 20, -12)
+    c.scale(side, 1)
+    c.fillStyle = ink
+    const lift = wide ? -6 : e === 'злость' ? 5 : e === 'грусть' ? -4 : 0
+    c.beginPath()
+    c.moveTo(-11, -7 + lift)
+    c.quadraticCurveTo(-3, -21 + lift, 13, -12)
+    c.lineTo(11, -10)
+    c.quadraticCurveTo(-2, -15 + lift, -10, -5 + lift)
+    c.fill()
+    if (happy) c.fill(lid)
+    else {
+      const cut = wide ? almond : eye
+      c.fillStyle = paper
+      c.fill(cut)
+      c.stroke(cut)
+      c.fillStyle = ink
+      oval(c, -1 + side * mask.turn * 8, -0.5, wide ? 3.1 : 3.7, wide ? 4.1 : 3.5)
+    }
+    c.restore()
+  }
+
+  c.fillStyle = ink
+  c.beginPath()
+  if (wide) {
+    oval(c, 0, 34, e === 'страх' ? 6 : 8, e === 'страх' ? 7 : 12)
+  } else {
+    const corners = happy ? 23 : e === 'грусть' ? 38 : 32
+    c.moveTo(-17, corners)
+    c.quadraticCurveTo(-2, happy ? 37 : 26, 16, corners - 2)
+    c.quadraticCurveTo(3, happy ? 55 : 39, -17, corners)
+    c.fill()
+    if (happy) {
+      c.fillStyle = paper
+      c.beginPath()
+      c.moveTo(-11, 28)
+      c.quadraticCurveTo(2, 33, 11, 26)
+      c.quadraticCurveTo(2, 37, -11, 28)
+      c.fill()
+    }
+  }
   c.restore()
+  c.strokeStyle = ink
+  c.lineWidth = 1.4
+  c.stroke(shape)
 
   if (happy) {
-    c.fillStyle = color
-    for (let i = 0; i < 24; i++) {
-      const phase = (t / 1500 + i * 0.618) % 1
-      const a = i * 2.4 + mask.id
+    c.strokeStyle = '#994120'
+    c.lineWidth = 2
+    for (let i = 0; i < 10; i++) {
+      const phase = (time / 1300 + i * 0.37) % 1
+      const angle = i * tau / 10 + mask.id
       c.globalAlpha = 1 - phase
-      dot(c, mask.x + Math.cos(a)*mask.w*(0.52+phase*0.6),
-        mask.y + Math.sin(a)*mask.h*(0.48+phase*0.45), mask.w*(0.005+phase*0.004))
+      c.beginPath()
+      c.moveTo(Math.cos(angle) * (54 + phase * 18), Math.sin(angle) * (70 + phase * 18))
+      c.lineTo(Math.cos(angle) * (58 + phase * 24), Math.sin(angle) * (75 + phase * 24))
+      c.stroke()
     }
-    c.globalAlpha = 1
   }
+  c.restore()
 }
 
 export function paint(c: Brush, width: number, height: number, masks: Mask[], source: [number, number],
   time: number, lastFrame: number) {
   c.clearRect(0, 0, width, height)
   const scale = Math.min(width / source[0], height / source[1])
+  if (scale <= 0) return
   c.save()
   c.translate((width-source[0]*scale)/2, (height-source[1]*scale)/2)
   c.scale(scale, scale)
   const [a, b] = smilePair(masks)
   if (a && b) {
-    const midpoint = { x: (a.x+b.x)/2, y: (a.y+b.y)/2 }
+    const midX = (a.x + b.x) / 2
+    const midY = (a.y + b.y) / 2
     const start = a.smilingSince !== null && b.smilingSince !== null ? Math.max(a.smilingSince, b.smilingSince) : null
-    // Progress is backed by fresh detections, so a frozen camera cannot complete the gesture.
     const hold = start === null ? 0 : Math.max(0, lastFrame - start)
-    c.lineWidth = 1.3 / scale
-    c.strokeStyle = hold > 0 ? '#ffd17399' : '#91d6cc45'
+    const progress = Math.min(hold / 1000, 1)
+    const sag = Math.min(70, Math.abs(b.x - a.x) * .16) * (1 - progress)
+    c.strokeStyle = hold > 0 ? '#923d26' : '#65563f'
+    c.lineWidth = 1.4 / scale
     c.beginPath()
     c.moveTo(a.x, a.y)
-    c.lineTo(b.x, b.y)
+    c.quadraticCurveTo(midX, midY + sag, b.x, b.y)
     c.stroke()
     if (hold > 0) {
-      c.fillStyle = '#ffdf95'
-      for (const m of [a, b]) {
-        const p = Math.min(hold/1000, 1)
-        dot(c, m.x + (midpoint.x-m.x)*p, m.y + (midpoint.y-m.y)*p, 3.5 / scale)
+      c.fillStyle = '#923d26'
+      for (const p of [progress / 2, 1 - progress / 2]) {
+        oval(c, a.x + (b.x-a.x)*p, a.y + (b.y-a.y)*p + 2*p*(1-p)*sag, 3/scale, 3/scale)
       }
-      if (hold >= 1000 && hold < 2300) {
-        const p = (hold-1000)/1300
-        for (let i = 0; i < 56; i++) {
-          const r = (8 + 138*p) * (0.45 + ((i*17)%29)/29)
-          c.globalAlpha = 1-p
-          dot(c, midpoint.x + Math.cos(i*2.4)*r, midpoint.y + Math.sin(i*2.4)*r, 2.3/scale)
+      if (hold >= 1000 && hold < 2200) {
+        const p = (hold-1000)/1200
+        c.globalAlpha = 1 - p
+        c.lineWidth = 3 / scale
+        c.beginPath()
+        for (let i = 0; i < 20; i++) {
+          const angle = i * tau / 20
+          const radius = (8 + 75*p) * (i % 2 ? .72 : 1)
+          c.moveTo(midX + Math.cos(angle)*radius, midY + Math.sin(angle)*radius)
+          c.lineTo(midX + Math.cos(angle)*(radius+16), midY + Math.sin(angle)*(radius+16))
         }
+        c.stroke()
         c.globalAlpha = 1
       }
     }

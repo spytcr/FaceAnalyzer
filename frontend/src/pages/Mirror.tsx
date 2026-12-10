@@ -68,7 +68,7 @@ function Stage({ source, idle }: { source: Source; idle: string }) {
     }
     const started = performance.now()
     const draw = (now: number) => {
-      if (source === 'demo' && now-last > 50) accept(demoScene(now-started), now)
+      if (source === 'demo' && now-last > 50) accept(demoScene(now-started, width / Math.max(1, height)), now)
       if (Number.isFinite(last) && now-last > 2000) {
         masks = []
         last = -Infinity
@@ -92,9 +92,17 @@ function Stage({ source, idle }: { source: Source; idle: string }) {
   const message = source === null ? idle : status || (count === 0 ? 'Подойди и улыбнись' :
     count === 1 ? 'Улыбнись своей маске' : 'Попробуйте улыбнуться вместе')
   return <section className="mirror-stage" aria-label="Интерактивная сцена">
-    <canvas ref={canvas} aria-label="Световые маски участников" />
-    <div className={'mirror-prompt ' + (count ? 'occupied' : '')} role="status">{message}</div>
-    {source === 'demo' && <span className="mirror-demo-label">Демонстрация · 2 маски</span>}
+    <div className="mirror-field">
+      <canvas ref={canvas} aria-label="Маски участников" />
+      {count === 0 && <p className="mirror-invitation" role="status">{message}</p>}
+    </div>
+    <footer className="mirror-caption">
+      {count > 0 && <p className="mirror-instruction" role="status">{message}</p>}
+      <ul className="mirror-key" aria-label="Цвета выражений лица">
+        {Object.entries(palette).map(([name, color]) =>
+          <li key={name}><i style={{ backgroundColor: color }} />{name}</li>)}
+      </ul>
+    </footer>
   </section>
 }
 
@@ -140,27 +148,25 @@ export function Mirror() {
   }
   return <div className="mirror">
     <header className="mirror-header">
-      <div>
+      <div className="mirror-bar">
         <Link className="mirror-back" to="/">← Face Analyzer</Link>
-        <h1>Зеркало мимики</h1>
+        <button className="mirror-fullscreen" onClick={toggleScreen}>{fullscreen ? 'Свернуть' : 'На весь экран'}</button>
       </div>
-      <div className="mirror-controls">
-        <select aria-label="Источник сцены" value={source ?? ''} onChange={e =>
-          setSource(e.target.value === 'demo' ? 'demo' : Number(e.target.value))}>
-          {cameras.length === 0 && <option value="" disabled>Источник сцены</option>}
-          {cameras.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          <option value="demo">Демо без камеры</option>
-        </select>
-        {cameras.length === 0 && <button onClick={() => setRefresh(n => n+1)}>Обновить камеры</button>}
-        <button onClick={toggleScreen}>{fullscreen ? 'Свернуть' : 'На весь экран'}</button>
+      <div className="mirror-heading">
+        <h1>Зеркало <em>мимики</em></h1>
+        <div className="mirror-controls">
+          <label htmlFor="mirror-source">Источник</label>
+          <select id="mirror-source" value={source ?? ''} onChange={e =>
+            setSource(e.target.value === 'demo' ? 'demo' : Number(e.target.value))}>
+            {cameras.length === 0 && <option value="" disabled>Выберите источник</option>}
+            {cameras.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            <option value="demo">Демо без камеры</option>
+          </select>
+          {cameras.length === 0 && <button className="mirror-reload" onClick={() => setRefresh(n => n+1)}>Обновить камеры</button>}
+        </div>
       </div>
     </header>
     {screenError && <p role="alert">{screenError}</p>}
     {visible && <Stage key={source ?? 'idle'} source={source} idle={idle} />}
-    <footer className="mirror-footer">
-      <span className="mirror-key-title">Палитра мимики</span>
-      <ul>{Object.entries(palette).map(([name, color]) =>
-        <li key={name}><i style={{ backgroundColor: color }} />{name}</li>)}</ul>
-    </footer>
   </div>
 }

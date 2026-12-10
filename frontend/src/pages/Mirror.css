@@ -1,65 +1,121 @@
 .mirror {
-  color-scheme: dark;
-  color: #e4f1ed;
-  background: #0a1616;
-  min-height: 100vh;
-  min-height: 100dvh;
+  --ink: #292821;
+  --paper: #f7f4e9;
+  --field: #f0d496;
+  color-scheme: light;
   display: flex;
   flex-direction: column;
-  padding: clamp(16px, 3vw, 48px);
-  gap: clamp(14px, 2.5vh, 30px);
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: clamp(14px, 2.2vw, 36px) clamp(18px, 3.8vw, 72px);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: 'Inter', 'Helvetica Neue', Arial, sans-serif;
 }
-.mirror-header, .mirror-controls, .mirror-footer, .mirror-footer ul {
+.mirror-bar, .mirror-heading, .mirror-caption {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 20px;
 }
-.mirror-header, .mirror-footer { justify-content: space-between; }
-.mirror-back, .mirror-key-title, .mirror-demo-label {
-  color: #a4c4ba;
-  font: 12px/1.5 'IBM Plex Mono', ui-monospace, monospace;
-  letter-spacing: .04em;
+.mirror-bar {
+  align-items: center;
+  border-bottom: 1px solid var(--ink);
+  padding-bottom: 12px;
+}
+.mirror-back, .mirror button {
+  color: var(--ink);
+  font: 500 14px/1.3 'Inter', 'Helvetica Neue', Arial, sans-serif;
 }
 .mirror-back { text-decoration: none; }
-.mirror-back:hover { color: white; }
-.mirror h1 { font-size: clamp(27px, 3.1vw, 55px); font-weight: 500; letter-spacing: -.05em; margin-top: 6px; }
-.mirror-controls button, .mirror-controls select {
-  border: 1px solid #3b5550;
-  background: #142523;
-  color: #deebe6;
-  padding: 9px 13px;
-  max-width: min(250px, 78vw);
+.mirror button {
+  border-radius: 0;
+  background: transparent;
+  padding: 5px 0;
 }
-.mirror-controls button:hover { background: #294239; }
-.mirror-stage {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  flex: 1;
-  min-height: 50vh;
-  border: 1px solid #2e4a42;
-  border-radius: 20px;
-  background: radial-gradient(ellipse at 50% 48%, #153b35 0%, #0c2624 42%, #091818 86%);
-}
-.mirror-stage::before {
+.mirror-back:hover, .mirror button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.mirror-fullscreen { display: inline-flex; align-items: center; gap: 8px; }
+.mirror-fullscreen::before {
   content: '';
+  width: 14px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+}
+.mirror-heading { align-items: center; padding: clamp(15px, 2.4vh, 30px) 0; }
+.mirror h1, .mirror-instruction, .mirror-invitation {
+  font-family: 'PT Serif', Georgia, 'Times New Roman', serif;
+  font-weight: 400;
+}
+.mirror h1 {
+  font-size: clamp(42px, 7.4vw, 124px);
+  letter-spacing: -.055em;
+  line-height: 1.04;
+}
+.mirror h1 em { font-weight: inherit; }
+.mirror-controls {
+  display: grid;
+  gap: 4px;
+  align-self: end;
+  min-width: 135px;
+  max-width: min(250px, 50vw);
+}
+.mirror-controls label {
+  color: #58554b;
+  font-size: 12px;
+}
+.mirror-controls select {
+  max-width: 100%;
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid #736d5e;
+  border-radius: 0;
+  padding: 5px 22px 5px 0;
+  color: var(--ink);
+  background: transparent;
+  font: inherit;
+  font-size: 15px;
+}
+.mirror .mirror-reload { justify-self: start; font-size: 12px; }
+.mirror :focus-visible { outline: 2px solid #7e341c; outline-offset: 3px; }
+.mirror-stage { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.mirror-field {
+  position: relative;
+  flex: 1;
+  min-height: 44vh;
+  overflow: hidden;
+  background: var(--field);
+}
+.mirror-field canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.mirror-invitation {
   position: absolute;
   inset: 0;
-  opacity: .46;
-  background-image: radial-gradient(#50776a 0.8px, transparent 0.9px);
-  background-size: 24px 24px;
+  display: grid;
+  align-content: center;
+  text-align: center;
+  padding: 24px;
+  text-wrap: balance;
+  font-size: clamp(26px, 3.5vw, 56px);
+  letter-spacing: -.035em;
 }
-.mirror-stage canvas { position: absolute; width: 100%; height: 100%; inset: 0; }
-.mirror-prompt { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); text-wrap: balance; text-align: center; width: 85%; font-size: clamp(20px, 3vw, 50px); letter-spacing: -.035em; }
-.mirror-prompt.occupied { top: auto; bottom: 5%; transform: translateX(-50%); width: fit-content; max-width: 90%; padding: 7px 15px; border-radius: 20px; background: #0b1c1dd9; font-size: clamp(15px, 1.4vw, 24px); }
-.mirror-demo-label { position: absolute; top: 17px; left: 22px; }
-.mirror-footer ul { list-style: none; gap: 10px 20px; }
-.mirror-footer li { display: flex; align-items: center; gap: 7px; color: #c0d3cb; font-size: 13px; }
-.mirror-footer i { width: 8px; height: 8px; border-radius: 50%; }
-@media (max-width: 660px) {
-  .mirror-header, .mirror-footer { align-items: flex-start; flex-direction: column; }
-  .mirror-controls { gap: 6px; }
-  .mirror-controls button, .mirror-controls select { padding: 8px; font-size: 12px; }
+.mirror-caption { padding-top: 15px; }
+.mirror-instruction { letter-spacing: -.025em; font-size: clamp(22px, 2.15vw, 38px); line-height: 1.14; }
+.mirror-key {
+  list-style: none;
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 7px 15px;
+  margin-left: auto;
+}
+.mirror-key li { display: flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+.mirror-key i { width: 10px; height: 10px; border: 1px solid #29282166; }
+@media (max-width: 900px) {
+  .mirror-caption { flex-direction: column; gap: 11px; }
+  .mirror-key { margin: 0; justify-content: flex-start; }
+}
+@media (max-width: 600px) {
+  .mirror-heading { align-items: start; flex-direction: column; gap: 12px; }
+  .mirror-controls { display: flex; align-items: baseline; flex-wrap: wrap; align-self: start; max-width: 100%; gap: 5px 10px; }
+  .mirror-controls select { width: auto; max-width: min(240px, 65vw); }
+  .mirror-caption { padding-top: 12px; }
 }

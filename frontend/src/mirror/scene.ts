@@ -1,6 +1,6 @@
 export const palette = {
-  'нейтрально': '#86e6cf', 'радость': '#ffd173', 'удивление': '#c49aff',
-  'грусть': '#83baff', 'злость': '#ff907d', 'страх': '#ed9dcc',
+  'нейтрально': '#79a69a', 'радость': '#eb8454', 'удивление': '#ad9dc8',
+  'грусть': '#7799bd', 'злость': '#ce605a', 'страх': '#c68ba0',
 }
 export type Expression = keyof typeof palette
 type Scores = Record<Expression, number>
@@ -69,19 +69,21 @@ export function smilePair(masks: Mask[]): Mask[] {
 }
 
 // A repeatable scene for trying the installation without a connected camera.
-export function demoScene(t: number): Scene {
+export function demoScene(t: number, aspect = 16 / 9): Scene {
+  const width = Math.min(1280, Math.max(760, aspect * 720))
   const cycle = t % 10000
   const faces = [0, 1].map((i): Face => {
-    const x = 440 + 400 * i + 34 * Math.sin(t / 1450 + 2 * i)
+    const gap = Math.min(400, width * .45)
+    const x = width / 2 + (i - .5) * gap + 34 * Math.sin(t / 1450 + 2 * i)
     const y = 340 + 23 * Math.cos(t / 1750 + i)
     const happy = cycle > 3200 + 750 * i && cycle < 8100
     const expression = happy ? 'радость' : i ? 'удивление' : 'нейтрально'
     const scores = Object.fromEntries(expressions.map(e => [e, e === expression ? 0.95 : 0.01])) as Scores
     return {
-      box: [x - 86, y - 116, x + 86, y + 116],
+      box: [x - 130, y - 167, x + 130, y + 167],
       points: [[x - 32, y - 18], [x + 32, y - 18 + 11 * Math.sin(t / 1300 + i)], [x + 11 * Math.cos(t / 1600), y + 8]],
       scores,
     }
   })
-  return { width: 1280, height: 720, faces }
+  return { width, height: 720, faces }
 }
