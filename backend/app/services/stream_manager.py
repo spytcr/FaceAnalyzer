@@ -119,6 +119,7 @@ class StreamWorker:
         self.error: Optional[str] = None
 
         self._latest_jpeg: Optional[bytes] = None
+        self._last_jpeg_request = float("-inf")
         self._latest_scene: Optional[dict] = None
         self._jpeg_lock = threading.Lock()
 
@@ -162,6 +163,7 @@ class StreamWorker:
 
     def get_latest_frame(self) -> Optional[bytes]:
         with self._jpeg_lock:
+            self._last_jpeg_request = time.monotonic()
             return self._latest_jpeg
 
     def metrics(self) -> dict:
@@ -238,8 +240,13 @@ class StreamWorker:
         self._reader = reader
         reader.start()
         last_sequence = 0
+        interval = 1.0 / settings.MIRROR_MAX_FPS if settings.MIRROR_ONLY else 0.0
+        next_analysis = 0.0
         try:
             while not self._stop_event.is_set():
+                delay = next_analysis - time.monotonic()
+                if delay > 0 and self._stop_event.wait(delay):
+                    break
                 captured = reader.get_after(last_sequence)
                 if captured is None:
                     if reader.error:
@@ -250,6 +257,7 @@ class StreamWorker:
                     continue
                 skipped = captured.sequence - last_sequence - 1
                 last_sequence = captured.sequence
+                next_analysis = time.monotonic() + interval
                 faces = self._process_frame(captured.image, bundle, state)
                 latency_ms = (time.monotonic() - captured.captured_at) * 1000.0
                 self._metrics.record(skipped, latency_ms, faces)
@@ -263,27 +271,31 @@ class StreamWorker:
     def _process_frame(self, frame: np.ndarray, bundle, state: "_LoopState") -> int:
         model, transform, device = bundle
         self._frame_h, self._frame_w = frame.shape[:2]
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        faces = fr.get_faces(frame)
+        faces = fr.get_faces(frame, embeddings=not settings.MIRROR_ONLY)
+        # A video subscriber polls every 40 ms. The mirror only polls for geometry.
+        with self._jpeg_lock:
+            render_video = not settings.MIRROR_ONLY or time.monotonic() - self._last_jpeg_request < 1
+            if not render_video:
+                self._latest_jpeg = None
 
         now = datetime.utcnow().timestamp()
         do_save = not settings.MIRROR_ONLY and (now - state.last_db_save) >= _DB_SAVE_INTERVAL
         scene_faces = []
 
         if faces:
-            pil_img = Image.fromarray(rgb)
-            pil_draw = ImageDraw.Draw(pil_img)
+            pil_img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)) if render_video else None
+            pil_draw = ImageDraw.Draw(pil_img) if pil_img is not None else None
 
             for face in faces:
                 box = self._clamp_bbox(face.bbox)
                 if box is None:
                     continue
 
-                face_crop = self._prepare_face(rgb, box)
+                face_crop = self._prepare_face(frame, box)
                 if face_crop is None:
                     continue
 
-                probs = predict_emotion(face_crop, model, transform, device)
+                probs = predict_emotion(cv2.cvtColor(face_crop, cv2.COLOR_BGR2RGB), model, transform, device)
                 _, probs = self._smoother.update(box, probs)
                 emotion = CLASS_NAMES[int(probs.argmax())]
                 confidence = float(probs.max())
@@ -294,12 +306,14 @@ class StreamWorker:
                     "scores": dict(zip(CLASS_NAMES, map(float, probs))),
                 })
 
-                draw_result(pil_draw, *box, emotion, confidence)
+                if pil_draw is not None:
+                    draw_result(pil_draw, *box, emotion, confidence)
 
                 if do_save:
                     self._save_detection(state, frame, box, face, emotion, confidence, now)
 
-            frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+            if pil_img is not None:
+                frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
 
         if do_save:
             self._commit(state, now)
@@ -308,7 +322,8 @@ class StreamWorker:
             self._latest_scene = {
                 "width": self._frame_w, "height": self._frame_h, "faces": scene_faces,
             }
-        self._store_jpeg(frame)
+        if render_video:
+            self._store_jpeg(frame)
         return len(faces)
 
     def _clamp_bbox(self, bbox) -> Optional[tuple[int, int, int, int]]:
@@ -320,7 +335,7 @@ class StreamWorker:
         return x1, y1, x2, y2
 
     def _prepare_face(
-        self, rgb: np.ndarray, box: tuple[int, int, int, int]
+        self, frame: np.ndarray, box: tuple[int, int, int, int]
     ) -> Optional[np.ndarray]:
         """Expanded square crop used identically by live inference and datasets."""
         x1, y1, x2, y2 = box
@@ -328,7 +343,7 @@ class StreamWorker:
         cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         nx1, ny1 = max(0, int(cx - side / 2)), max(0, int(cy - side / 2))
         nx2, ny2 = min(self._frame_w, int(cx + side / 2)), min(self._frame_h, int(cy + side / 2))
-        crop = rgb[ny1:ny2, nx1:nx2]
+        crop = frame[ny1:ny2, nx1:nx2]
         return crop if crop.size else None
 
     def _save_detection(

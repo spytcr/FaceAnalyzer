@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { demoScene, palette, updateMasks } from '../mirror/scene'
 import type { Mask, Scene } from '../mirror/scene'
 import { paint } from '../mirror/draw'
+import { usePageVisible } from '../usePageVisible'
 import './Mirror.css'
 
 type Source = number | 'demo' | null
@@ -98,6 +99,7 @@ function Stage({ source, idle }: { source: Source; idle: string }) {
 }
 
 export function Mirror() {
+  const visible = usePageVisible()
   const [cameras, setCameras] = useState<Camera[]>([])
   const [source, setSource] = useState<Source>(() =>
     new URLSearchParams(location.search).get('demo') === '1' ? 'demo' : null)
@@ -154,7 +156,7 @@ export function Mirror() {
       </div>
     </header>
     {screenError && <p role="alert">{screenError}</p>}
-    <Stage key={source ?? 'idle'} source={source} idle={idle} />
+    {visible && <Stage key={source ?? 'idle'} source={source} idle={idle} />}
     <footer className="mirror-footer">
       <span className="mirror-key-title">Палитра мимики</span>
       <ul>{Object.entries(palette).map(([name, color]) =>

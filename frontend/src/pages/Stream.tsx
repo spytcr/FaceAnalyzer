@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { usePageVisible } from '../usePageVisible';
 
 interface Camera {
   id: number;
@@ -23,6 +24,7 @@ function streamUrl(cameraId: number): string {
 }
 
 export function Stream() {
+  const visible = usePageVisible();
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const [cameras, setCameras] = useState<Camera[]>([]);
@@ -57,7 +59,7 @@ export function Stream() {
   // Жизненный цикл сокета целиком в одном эффекте: остановка, смена камеры и
   // размонтирование страницы закрывают соединение через общий cleanup.
   useEffect(() => {
-    if (streamingId === null) return;
+    if (streamingId === null || !visible) return;
 
     // Canvas живёт столько же, сколько страница, поэтому захватываем узел один
     // раз — и рисование, и очистка в cleanup работают с одной и той же ссылкой.
@@ -113,7 +115,7 @@ export function Stream() {
       setMetrics(null);
       canvas?.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
     };
-  }, [streamingId]);
+  }, [streamingId, visible]);
 
   const isStreaming = streamingId !== null;
 
