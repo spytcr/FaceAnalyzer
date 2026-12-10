@@ -1,3 +1,5 @@
+import { SmileWave } from './wave.ts'
+
 export const palette = {
   'нейтрально': '#79a69a', 'радость': '#eb8454', 'удивление': '#ad9dc8',
   'грусть': '#7799bd', 'злость': '#ce605a', 'страх': '#c68ba0',
@@ -10,9 +12,10 @@ interface Face {
   points: Point[]
   scores: Scores
 }
-export interface Scene { width: number; height: number; faces: Face[] }
+export interface Scene { width: number; height: number; faces: Face[]; frameIntervalMs?: number }
 export interface Mask {
   id: number
+  seenAt: number
   x: number
   y: number
   w: number
@@ -25,7 +28,7 @@ export interface Mask {
 }
 
 const expressions = Object.keys(palette) as Expression[]
-export function updateMasks(previous: Mask[], scene: Scene, now: number, elapsed: number, nextId: () => number): Mask[] {
+function updateMasks(previous: Mask[], scene: Scene, now: number, nextId: () => number): Mask[] {
   const poses = scene.faces.map(({ box: [l, t, r, b], points, scores }) => {
     const [eyeL, eyeR, nose] = points
     const turn = nose && eyeL && eyeR ? (nose[0] - (eyeL[0] + eyeR[0]) / 2) / Math.max(1, r - l) : 0
@@ -35,7 +38,7 @@ export function updateMasks(previous: Mask[], scene: Scene, now: number, elapsed
       turn: -Math.max(-0.3, Math.min(0.3, turn)), scores,
     }
   })
-  // Match by position across consecutive frames, independent of detector ordering.
+  // Match recent observations by position, independent of detector ordering.
   const matches = poses.flatMap((pose, index) => previous.map(mask => ({
     index, mask, distance: Math.hypot(pose.x - mask.x, pose.y - mask.y) / Math.max(1, pose.w, mask.w),
   }))).filter(m => m.distance < 0.9).sort((a, b) => a.distance - b.distance)
@@ -51,15 +54,56 @@ export function updateMasks(previous: Mask[], scene: Scene, now: number, elapsed
   return poses.map((pose, index) => {
     const old = paired.get(index)
     const scores = { ...pose.scores }
-    const blend = 1 - Math.exp(-elapsed / 230)
-    if (old) for (const e of expressions) scores[e] = old.scores[e] + blend * (scores[e] - old.scores[e])
+    if (old) {
+      const blend = 1 - Math.exp(-(now - old.seenAt) / 230)
+      for (const e of expressions) scores[e] = old.scores[e] + blend * (scores[e] - old.scores[e])
+    }
     const expression = expressions.reduce((best, e) => scores[e] > scores[best] ? e : best)
     const smiling = expression === 'радость' && scores['радость'] >= 0.5
     return {
-      ...pose, scores, expression, id: old?.id ?? nextId(),
+      ...pose, scores, expression, id: old?.id ?? nextId(), seenAt: now,
       smilingSince: smiling ? old?.smilingSince ?? now : null,
     }
   })
+}
+
+export class MirrorScene {
+  masks: Mask[] = []
+  size: [number, number] = [1280, 720]
+  last = -Infinity
+  wave = new SmileWave()
+  private nextId = 0
+  private interval = 0
+
+  isStale(now: number) {
+    return Number.isFinite(this.last) && now - this.last > Math.max(3000, 3 * this.interval)
+  }
+
+  reset() {
+    this.masks = []
+    this.last = -Infinity
+    this.interval = 0
+    this.wave.reset()
+  }
+
+  accept(scene: Scene, now: number) {
+    if (this.isStale(now) || scene.width !== this.size[0] || scene.height !== this.size[1]) this.reset()
+    if (Number.isFinite(this.last)) {
+      const elapsed = now - this.last
+      this.interval = this.interval ? 0.8 * this.interval + 0.2 * elapsed : elapsed
+    }
+    this.interval = Math.max(this.interval, scene.frameIntervalMs ?? 0)
+    const grace = Math.max(350, 2.5 * this.interval)
+    const recent = this.masks.filter(m => m.seenAt === this.last || now - m.seenAt <= grace)
+    const visible = updateMasks(recent, scene, now, () => ++this.nextId)
+    const seen = new Set(visible.map(m => m.id))
+    const missing = recent.filter(m => !seen.has(m.id) && now - m.seenAt <= grace)
+    const masks = [...visible, ...missing]
+    this.wave.update(masks, this.masks, now, Math.hypot(scene.width, scene.height))
+    this.masks = masks
+    this.size = [scene.width, scene.height]
+    this.last = now
+  }
 }
 
 const groupLayout = [

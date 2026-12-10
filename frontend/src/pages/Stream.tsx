@@ -18,14 +18,15 @@ interface PipelineMetrics {
 }
 
 /** Тот же origin, что и страница: в dev проксирует Vite (server.proxy.ws), в prod — reverse-proxy. */
-function streamUrl(cameraId: number): string {
+function streamUrl(cameraId: number, resume: boolean): string {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${location.host}/api/stream/${cameraId}/ws`;
+  return `${proto}//${location.host}/api/stream/${cameraId}/ws?resume=${resume}`;
 }
 
 export function Stream() {
   const visible = usePageVisible();
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const manualStart = useRef(false);
 
   const [cameras, setCameras] = useState<Camera[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -64,7 +65,8 @@ export function Stream() {
     // Canvas живёт столько же, сколько страница, поэтому захватываем узел один
     // раз — и рисование, и очистка в cleanup работают с одной и той же ссылкой.
     const canvas = canvasRef.current;
-    const ws = new WebSocket(streamUrl(streamingId));
+    const ws = new WebSocket(streamUrl(streamingId, !manualStart.current));
+    manualStart.current = false;
     ws.binaryType = 'arraybuffer';
 
     let framesThisSecond = 0;
@@ -89,7 +91,11 @@ export function Stream() {
 
     ws.onopen = () => { setConnected(true); setError(''); };
     ws.onerror = () => setError('Ошибка WebSocket-соединения');
-    ws.onclose = () => setConnected(false);
+    ws.onclose = event => {
+      if (disposed) return;
+      setConnected(false);
+      if (event.code === 1000) setStreamingId(null);
+    };
 
     ws.onmessage = (e: MessageEvent<ArrayBuffer>) => {
       const sequence = ++received;
@@ -165,7 +171,7 @@ export function Stream() {
             </button>
           ) : (
             <button
-              onClick={() => setStreamingId(selectedId)}
+              onClick={() => { manualStart.current = true; setStreamingId(selectedId); }}
               disabled={selectedId === null}
               style={{ background: '#27ae60' }}
             >

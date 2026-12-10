@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { demoScene, palette, updateMasks } from '../mirror/scene'
-import type { Mask, Scene } from '../mirror/scene'
+import { demoScene, MirrorScene, palette } from '../mirror/scene'
+import type { Scene } from '../mirror/scene'
 import { paint } from '../mirror/draw'
-import { SmileWave } from '../mirror/wave'
 import { usePageVisible } from '../usePageVisible'
 import './Mirror.css'
 
@@ -23,11 +22,7 @@ function Stage({ source, idle }: { source: Source; idle: string }) {
     let raf = 0
     let retry = 0
     let socket: WebSocket | null = null
-    let masks: Mask[] = []
-    const wave = new SmileWave()
-    let size: [number, number] = [1280, 720]
-    let last = -Infinity
-    let next = 0
+    const stage = new MirrorScene()
     let width = el.clientWidth
     let height = el.clientHeight
     const resize = () => {
@@ -43,16 +38,8 @@ function Stage({ source, idle }: { source: Source; idle: string }) {
     resize()
 
     const accept = (scene: Scene, now: number) => {
-      const elapsed = now-last
-      const sameFrameSize = size[0] === scene.width && size[1] === scene.height
-      const continuous = elapsed < 1500 && sameFrameSize
-      const previous = continuous ? masks : []
-      if (!continuous) wave.reset()
-      masks = updateMasks(previous, scene, now, elapsed, () => ++next)
-      wave.update(masks, previous, now, last, Math.hypot(scene.width, scene.height))
-      size = [scene.width, scene.height]
-      last = now
-      setCount(masks.length)
+      stage.accept(scene, now)
+      setCount(stage.masks.length)
       setStatus('')
     }
     const connect = () => {
@@ -63,28 +50,29 @@ function Stage({ source, idle }: { source: Source; idle: string }) {
       ws.onmessage = event => {
         if (!disposed) accept(JSON.parse(event.data), performance.now())
       }
-      ws.onclose = () => {
+      ws.onclose = event => {
         if (disposed) return
-        masks = []
-        wave.reset()
-        last = -Infinity
+        stage.reset()
         setCount(0)
+        if (event.code === 1000 || event.code === 1008) {
+          setStatus(event.code === 1000 ? 'Видео закончилось' : 'Камера недоступна')
+          return
+        }
         setStatus('Камера недоступна. Восстанавливаем связь…')
         retry = window.setTimeout(connect, 3000)
       }
     }
     const started = performance.now()
     const draw = (now: number) => {
-      if (typeof source === 'string' && now-last > 50) {
+      if (typeof source === 'string' && now-stage.last > 50) {
         accept(demoScene(now-started, width / Math.max(1, height), source === 'demo-group'), now)
       }
-      if (Number.isFinite(last) && now-last > 2000) {
-        masks = []
-        last = -Infinity
+      if (stage.isStale(now)) {
+        stage.reset()
         setCount(0)
         setStatus('Ожидаем кадр с камеры…')
       }
-      paint(ctx, width, height, masks, size, now, last, wave.rings)
+      paint(ctx, width, height, stage.masks, stage.size, now, stage.wave.rings)
       raf = requestAnimationFrame(draw)
     }
     if (typeof source === 'number') connect()

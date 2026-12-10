@@ -22,13 +22,13 @@ export class SmileWave {
     this.emitted.clear()
   }
 
-  update(masks: Mask[], previous: Mask[], now: number, last: number, reach: number) {
+  update(masks: Mask[], previous: Mask[], now: number, reach: number) {
     if (masks.length < 3) {
       this.reset()
       return
     }
 
-    const smiling = masks.filter(m => m.smilingSince !== null)
+    const smiling = masks.filter(m => m.seenAt === now && m.smilingSince !== null)
     const emit = (m: Mask) => {
       this.rings.push({ x: m.x, y: m.y, started: now, reach })
       this.emitted.add(m.id)
@@ -39,8 +39,9 @@ export class SmileWave {
     const incoming = this.rings.slice()
     for (const mask of smiling) {
       if (this.emitted.has(mask.id)) continue
+      const lastSeen = previous.find(old => old.id === mask.id)?.seenAt ?? now
       const hit = incoming.some(ring => {
-        const since = Math.max(last, mask.smilingSince!, ring.started)
+        const since = Math.max(lastSeen, mask.smilingSince!, ring.started)
         if (since > ring.started + waveDuration) return false
         const d = Math.hypot(mask.x - ring.x, mask.y - ring.y)
         const edge = Math.min(mask.w, mask.h) / 2
@@ -49,7 +50,9 @@ export class SmileWave {
       if (hit) emit(mask)
     }
 
-    this.rings = this.rings.filter(r => now - r.started < waveDuration)
+    // A briefly occluded participant can still confirm a crossing on return.
+    this.rings = this.rings.filter(r => now - r.started < waveDuration || masks.some(m =>
+      m.seenAt < now && m.seenAt < r.started + waveDuration && m.smilingSince !== null && !this.emitted.has(m.id)))
     if (this.rings.length) return
 
     this.emitted.clear()

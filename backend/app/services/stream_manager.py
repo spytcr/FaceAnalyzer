@@ -116,6 +116,7 @@ class StreamWorker:
         self._stop_event = threading.Event()
         self.is_running = False
         self.error: Optional[str] = None
+        self.file_ended = False
 
         self._encode_lock = threading.Lock()
         self._jpeg_sequence = 0
@@ -161,9 +162,11 @@ class StreamWorker:
         with self._state_lock:
             self._latest_scene = None
 
-    def get_latest_scene(self) -> Optional[dict]:
+    def get_latest_scene(self, *, captured_after: float = float("-inf")) -> Optional[dict]:
         with self._state_lock:
             self._last_scene_request = time.monotonic()
+            if self._scene_captured_at < captured_after:
+                return None
             return self._latest_scene
 
     def get_latest_frame(self) -> Optional[bytes]:
@@ -276,6 +279,7 @@ class StreamWorker:
                         self.error = reader.error
                         break
                     if reader.finished:
+                        self.file_ended = self.camera_type == "file" and not self._stop_event.is_set()
                         break
                     continue
                 skipped = captured.sequence - last_sequence - 1
@@ -334,6 +338,7 @@ class StreamWorker:
             self._scene_captured_at = captured_at
             self._latest_scene = {
                 "width": self._frame_w, "height": self._frame_h, "faces": scene_faces,
+                "frameIntervalMs": 1000 / settings.MIRROR_MAX_FPS if settings.MIRROR_ONLY else 0,
             }
         return len(faces)
 
@@ -474,15 +479,16 @@ class StreamManager:
         self._workers: dict[int, StreamWorker] = {}
         self._lock = threading.Lock()
 
-    def start_stream(self, camera_id: int, url: str, cam_type: str) -> bool:
+    def start_stream(self, camera_id: int, url: str, cam_type: str, *,
+                     replay_finished: bool = True) -> StreamWorker:
         with self._lock:
             existing = self._workers.get(camera_id)
-            if existing is not None and existing.is_running:
-                return True
+            if existing is not None and (existing.is_running or (existing.file_ended and not replay_finished)):
+                return existing
             worker = StreamWorker(camera_id, url, cam_type)
             self._workers[camera_id] = worker
             worker.start()
-        return True
+        return worker
 
     def stop_stream(self, camera_id: int) -> bool:
         with self._lock:

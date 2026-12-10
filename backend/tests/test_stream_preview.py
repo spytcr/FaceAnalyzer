@@ -24,3 +24,13 @@ def test_preview_publishes_new_capture_between_analyses_and_expires_overlay():
         assert worker.get_latest_frame() != first
         draw.assert_called_once()
     assert not image.any()
+
+
+def test_new_mirror_subscriber_waits_for_capture_after_subscription():
+    worker = StreamWorker(1, "0", "usb")
+    worker._latest_scene = {"width": 64, "height": 64, "faces": []}
+    worker._scene_captured_at = 10
+    assert worker.get_latest_scene(captured_after=12) is None
+    assert worker.get_latest_scene(captured_after=8) is worker._latest_scene
+    worker._scene_captured_at = 12.5
+    assert worker.get_latest_scene(captured_after=12) is worker._latest_scene

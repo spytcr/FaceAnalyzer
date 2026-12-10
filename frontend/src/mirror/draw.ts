@@ -134,7 +134,7 @@ function portrait(c: Brush, mask: Mask, time: number) {
 }
 
 export function paint(c: Brush, width: number, height: number, masks: Mask[], source: [number, number],
-  time: number, lastFrame: number, rings: Ring[]) {
+  time: number, rings: Ring[]) {
   c.clearRect(0, 0, width, height)
   const scale = Math.min(width / source[0], height / source[1])
   if (scale <= 0) return
@@ -146,7 +146,7 @@ export function paint(c: Brush, width: number, height: number, masks: Mask[], so
     const midX = (a.x + b.x) / 2
     const midY = (a.y + b.y) / 2
     const start = a.smilingSince !== null && b.smilingSince !== null ? Math.max(a.smilingSince, b.smilingSince) : null
-    const hold = start === null ? 0 : Math.max(0, lastFrame - start)
+    const hold = start === null ? 0 : Math.max(0, Math.min(a.seenAt, b.seenAt) - start)
     const progress = Math.min(hold / 1000, 1)
     const sag = Math.min(70, Math.abs(b.x - a.x) * .16) * (1 - progress)
     c.strokeStyle = hold > 0 ? '#923d26' : '#65563f'
