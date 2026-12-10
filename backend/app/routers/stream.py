@@ -67,3 +67,32 @@ async def ws_stream(websocket: WebSocket, camera_id: int):
         client_event.cancel()
         with suppress(asyncio.CancelledError):
             await client_event
+
+
+@router.websocket("/{camera_id}/mirror")
+async def ws_mirror(websocket: WebSocket, camera_id: int):
+    async with AsyncSessionLocal() as db:
+        camera = await db.get(Camera, camera_id)
+
+    if not camera or not camera.is_active:
+        await websocket.close(1008, "Camera not found")
+        return
+
+    stream_manager.start_stream(camera_id, build_stream_url(camera), camera.type)
+    await websocket.accept()
+    last_scene = None
+    loop = asyncio.get_running_loop()
+    last_update = loop.time()
+    try:
+        while stream_manager.is_streaming(camera_id):
+            scene = stream_manager.get_latest_scene(camera_id)
+            if scene is not None and scene is not last_scene:
+                await websocket.send_json(scene)
+                last_scene = scene
+                last_update = loop.time()
+            elif loop.time() - last_update > 15:
+                break
+            await asyncio.sleep(_WS_SLEEP)
+        await websocket.close(1011, "Camera unavailable")
+    except WebSocketDisconnect:
+        pass

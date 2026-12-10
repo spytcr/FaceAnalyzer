@@ -1,0 +1,87 @@
+export const palette = {
+  'нейтрально': '#86e6cf', 'радость': '#ffd173', 'удивление': '#c49aff',
+  'грусть': '#83baff', 'злость': '#ff907d', 'страх': '#ed9dcc',
+}
+export type Expression = keyof typeof palette
+type Scores = Record<Expression, number>
+type Point = [number, number]
+interface Face {
+  box: [number, number, number, number]
+  points: Point[]
+  scores: Scores
+}
+export interface Scene { width: number; height: number; faces: Face[] }
+export interface Mask {
+  id: number
+  x: number
+  y: number
+  w: number
+  h: number
+  tilt: number
+  turn: number
+  scores: Scores
+  expression: Expression
+  smilingSince: number | null
+}
+
+const expressions = Object.keys(palette) as Expression[]
+export function updateMasks(previous: Mask[], scene: Scene, now: number, elapsed: number, nextId: () => number): Mask[] {
+  const poses = scene.faces.map(({ box: [l, t, r, b], points, scores }) => {
+    const [eyeL, eyeR, nose] = points
+    const turn = nose && eyeL && eyeR ? (nose[0] - (eyeL[0] + eyeR[0]) / 2) / Math.max(1, r - l) : 0
+    return {
+      x: scene.width - (l + r) / 2, y: (t + b) / 2, w: r - l, h: b - t,
+      tilt: eyeL && eyeR ? -Math.atan2(eyeR[1] - eyeL[1], eyeR[0] - eyeL[0]) : 0,
+      turn: -Math.max(-0.3, Math.min(0.3, turn)), scores,
+    }
+  })
+  // Match by position across consecutive frames, independent of detector ordering.
+  const matches = poses.flatMap((pose, index) => previous.map(mask => ({
+    index, mask, distance: Math.hypot(pose.x - mask.x, pose.y - mask.y) / Math.max(1, pose.w, mask.w),
+  }))).filter(m => m.distance < 0.9).sort((a, b) => a.distance - b.distance)
+  const paired = new Map<number, Mask>()
+  const used = new Set<number>()
+  for (const { index, mask } of matches) {
+    if (!paired.has(index) && !used.has(mask.id)) {
+      paired.set(index, mask)
+      used.add(mask.id)
+    }
+  }
+
+  return poses.map((pose, index) => {
+    const old = paired.get(index)
+    const scores = { ...pose.scores }
+    const blend = 1 - Math.exp(-elapsed / 230)
+    if (old) for (const e of expressions) scores[e] = old.scores[e] + blend * (scores[e] - old.scores[e])
+    const expression = expressions.reduce((best, e) => scores[e] > scores[best] ? e : best)
+    const smiling = expression === 'радость' && scores['радость'] >= 0.5
+    return {
+      ...pose, scores, expression, id: old?.id ?? nextId(),
+      smilingSince: smiling ? old?.smilingSince ?? now : null,
+    }
+  })
+}
+
+export function smilePair(masks: Mask[]): Mask[] {
+  return [...masks].sort((a, b) =>
+    (a.smilingSince ?? Infinity) - (b.smilingSince ?? Infinity) || a.id - b.id
+  ).slice(0, 2)
+}
+
+// A repeatable scene for trying the installation without a connected camera.
+export function demoScene(t: number): Scene {
+  const cycle = t % 10000
+  const faces = [0, 1].map((i): Face => {
+    const x = 440 + 400 * i + 34 * Math.sin(t / 1450 + 2 * i)
+    const y = 340 + 23 * Math.cos(t / 1750 + i)
+    const happy = cycle > 3200 + 750 * i && cycle < 8100
+    const expression = happy ? 'радость' : i ? 'удивление' : 'нейтрально'
+    const scores = Object.fromEntries(expressions.map(e => [e, e === expression ? 0.95 : 0.01])) as Scores
+    return {
+      box: [x - 86, y - 116, x + 86, y + 116],
+      points: [[x - 32, y - 18], [x + 32, y - 18 + 11 * Math.sin(t / 1300 + i)], [x + 11 * Math.cos(t / 1600), y + 8]],
+      scores,
+    }
+  })
+  return { width: 1280, height: 720, faces }
+}

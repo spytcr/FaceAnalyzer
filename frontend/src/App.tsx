@@ -1,19 +1,21 @@
-import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Link, Outlet } from 'react-router-dom';
 import { Statistics } from './pages/Statistics';
 import { Stream } from './pages/Stream';
 import { Training } from './pages/Training';
 import { Settings } from './pages/Settings';
+import { Mirror } from './pages/Mirror';
 
-function Layout({ children }: { children: React.ReactNode }) {
+function Layout() {
   return (
     <div className="app">
       <nav>
         <Link to="/">Статистика</Link>
         <Link to="/stream">Трансляция</Link>
+        <Link to="/mirror">Зеркало мимики</Link>
         <Link to="/training">Люди</Link>
         <Link to="/settings">Настройки</Link>
       </nav>
-      <main>{children}</main>
+      <main><Outlet /></main>
     </div>
   );
 }
@@ -21,14 +23,15 @@ function Layout({ children }: { children: React.ReactNode }) {
 function App() {
   return (
     <BrowserRouter>
-      <Layout>
-        <Routes>
+      <Routes>
+        <Route path="/mirror" element={<Mirror />} />
+        <Route element={<Layout />}>
           <Route path="/" element={<Statistics />} />
           <Route path="/stream" element={<Stream />} />
           <Route path="/training" element={<Training />} />
           <Route path="/settings" element={<Settings />} />
-        </Routes>
-      </Layout>
+        </Route>
+      </Routes>
     </BrowserRouter>
   );
 }

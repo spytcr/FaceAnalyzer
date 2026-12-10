@@ -119,6 +119,7 @@ class StreamWorker:
         self.error: Optional[str] = None
 
         self._latest_jpeg: Optional[bytes] = None
+        self._latest_scene: Optional[dict] = None
         self._jpeg_lock = threading.Lock()
 
         self._frame_w = 0
@@ -153,6 +154,11 @@ class StreamWorker:
         self.is_running = False
         with self._jpeg_lock:
             self._latest_jpeg = None
+            self._latest_scene = None
+
+    def get_latest_scene(self) -> Optional[dict]:
+        with self._jpeg_lock:
+            return self._latest_scene
 
     def get_latest_frame(self) -> Optional[bytes]:
         with self._jpeg_lock:
@@ -261,7 +267,8 @@ class StreamWorker:
         faces = fr.get_faces(frame)
 
         now = datetime.utcnow().timestamp()
-        do_save = (now - state.last_db_save) >= _DB_SAVE_INTERVAL
+        do_save = not settings.MIRROR_ONLY and (now - state.last_db_save) >= _DB_SAVE_INTERVAL
+        scene_faces = []
 
         if faces:
             pil_img = Image.fromarray(rgb)
@@ -280,6 +287,12 @@ class StreamWorker:
                 _, probs = self._smoother.update(box, probs)
                 emotion = CLASS_NAMES[int(probs.argmax())]
                 confidence = float(probs.max())
+                points = face.kps
+                scene_faces.append({
+                    "box": box,
+                    "points": points.tolist() if points is not None and np.isfinite(points).all() else [],
+                    "scores": dict(zip(CLASS_NAMES, map(float, probs))),
+                })
 
                 draw_result(pil_draw, *box, emotion, confidence)
 
@@ -291,6 +304,10 @@ class StreamWorker:
         if do_save:
             self._commit(state, now)
 
+        with self._jpeg_lock:
+            self._latest_scene = {
+                "width": self._frame_w, "height": self._frame_h, "faces": scene_faces,
+            }
         self._store_jpeg(frame)
         return len(faces)
 
@@ -438,7 +455,7 @@ class StreamManager:
                 return True
             worker = StreamWorker(camera_id, url, cam_type)
             self._workers[camera_id] = worker
-        worker.start()
+            worker.start()
         return True
 
     def stop_stream(self, camera_id: int) -> bool:
@@ -456,6 +473,10 @@ class StreamManager:
     def get_latest_frame(self, camera_id: int) -> Optional[bytes]:
         w = self._workers.get(camera_id)
         return w.get_latest_frame() if w else None
+
+    def get_latest_scene(self, camera_id: int) -> Optional[dict]:
+        worker = self._workers.get(camera_id)
+        return worker.get_latest_scene() if worker else None
 
     def status(self, camera_id: int) -> dict:
         w = self._workers.get(camera_id)
