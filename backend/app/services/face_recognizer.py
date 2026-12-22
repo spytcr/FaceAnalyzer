@@ -15,6 +15,7 @@ import numpy as np
 import torch
 
 from app.lazy import Lazy
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,13 @@ def _load_analyzer():
     try:
         from insightface.app import FaceAnalysis
         ctx_id = 0 if torch.cuda.is_available() else -1
+        options = {}
+        if ctx_id < 0:
+            import onnxruntime as ort
+            session = ort.SessionOptions()
+            session.intra_op_num_threads = 2 if settings.MIRROR_ONLY else 4
+            session.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            options["sess_options"] = session
         fa = FaceAnalysis(
             name="buffalo_l",
             # buffalo_l also contains age/gender and 2d/3d landmark models.
@@ -33,6 +41,7 @@ def _load_analyzer():
                 if ctx_id == 0
                 else ["CPUExecutionProvider"]
             ),
+            **options,
         )
         fa.prepare(ctx_id=ctx_id, det_size=(640, 640))
         logger.info("InsightFace buffalo_l загружен (ctx_id=%d)", ctx_id)
@@ -49,7 +58,7 @@ def _get_analyzer():
     return _analyzer.get()
 
 
-def get_faces(frame_bgr: np.ndarray) -> list:
+def get_faces(frame_bgr: np.ndarray, *, embeddings: bool = True) -> list:
     """
     Детектирует лица на кадре.
     Возвращает список InsightFace Face-объектов с атрибутами:
@@ -61,6 +70,13 @@ def get_faces(frame_bgr: np.ndarray) -> list:
     fa = _get_analyzer()
     if fa is None:
         return []
+    if not embeddings:
+        from insightface.app.common import Face
+        boxes, points = fa.det_model.detect(frame_bgr, input_size=(480, 480) if settings.MIRROR_ONLY else None)
+        return [
+            Face(bbox=box[:4], det_score=box[4], kps=points[i] if points is not None else None)
+            for i, box in enumerate(boxes)
+        ]
     # FaceAnalysis follows OpenCV convention and expects BGR, not RGB.
     return fa.get(frame_bgr)
 

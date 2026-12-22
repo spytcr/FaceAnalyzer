@@ -1,18 +1,14 @@
 """
 StreamManager — воркеры обработки видео, по одному на камеру.
 
-Pipeline на каждый свежий кадр:
-  1. InsightFace.get(frame_bgr)      — детекция + ArcFace-эмбеддинги
-  2. expanded crop → EmotionCNN      — классификация и EMA-сглаживание эмоции
-  3. draw_result                     — аннотация на PIL
-  4. cv2.imencode → JPEG             — кладётся в latest_frame
-  5. WebSocket-клиенты забирают последний JPEG (см. routers/stream.py)
+Камера публикует свежие кадры независимо от анализа лиц. По запросу
+трансляции кодируем последний кадр с недавней разметкой, зеркало получает
+геометрию последнего завершённого анализа.
 """
 import logging
 import threading
 import time
 from collections import deque
-from datetime import datetime
 from typing import Optional
 
 import cv2
@@ -40,7 +36,7 @@ _JPEG_QUALITY = 75
 
 class _PipelineMetrics:
     def __init__(self) -> None:
-        self.started_at = time.monotonic()
+        self._completed_at: deque[float] = deque(maxlen=256)
         self.processed = 0
         self.dropped = 0
         self.faces = 0
@@ -49,6 +45,7 @@ class _PipelineMetrics:
 
     def record(self, skipped: int, latency_ms: float, faces: int) -> None:
         with self._lock:
+            self._completed_at.append(time.monotonic())
             self.processed += 1
             self.dropped += max(skipped, 0)
             self.faces = faces
@@ -57,10 +54,12 @@ class _PipelineMetrics:
     def snapshot(self, input_fps: float = 0.0) -> dict:
         with self._lock:
             values = list(self.latencies_ms)
-            elapsed = max(time.monotonic() - self.started_at, 1e-6)
+            now = time.monotonic()
+            recent = [t for t in self._completed_at if t >= now - 5]
+            fps = (len(recent) - 1) / max(now - recent[0], 1e-6) if len(recent) >= 2 else 0.0
             return {
                 "input_fps": round(input_fps, 1),
-                "processing_fps": round(self.processed / elapsed, 1),
+                "processing_fps": round(fps, 1),
                 "latency_ms": round(float(np.median(values)), 1) if values else 0.0,
                 "latency_p95_ms": round(float(np.percentile(values, 95)), 1) if values else 0.0,
                 "dropped_frames": self.dropped,
@@ -97,7 +96,7 @@ class _LoopState:
     """Изменяемое состояние цикла обработки одного воркера."""
     def __init__(self):
         self.db = SyncSessionLocal()
-        self.last_db_save = datetime.utcnow().timestamp()
+        self.last_db_save = time.monotonic()
         self.last_enroll: dict[int, float] = {}
 
     def close(self) -> None:
@@ -117,9 +116,16 @@ class StreamWorker:
         self._stop_event = threading.Event()
         self.is_running = False
         self.error: Optional[str] = None
+        self.file_ended = False
 
+        self._encode_lock = threading.Lock()
+        self._jpeg_sequence = 0
+        self._scene_captured_at = float("-inf")
         self._latest_jpeg: Optional[bytes] = None
-        self._jpeg_lock = threading.Lock()
+        self._last_jpeg_request = float("-inf")
+        self._last_scene_request = float("-inf")
+        self._latest_scene: Optional[dict] = None
+        self._state_lock = threading.Lock()
 
         self._frame_w = 0
         self._frame_h = 0
@@ -151,11 +157,47 @@ class StreamWorker:
         if self._thread:
             self._thread.join(timeout=10)
         self.is_running = False
-        with self._jpeg_lock:
+        with self._encode_lock:
             self._latest_jpeg = None
+        with self._state_lock:
+            self._latest_scene = None
+
+    def get_latest_scene(self, *, captured_after: float = float("-inf")) -> Optional[dict]:
+        with self._state_lock:
+            self._last_scene_request = time.monotonic()
+            if self._scene_captured_at < captured_after:
+                return None
+            return self._latest_scene
 
     def get_latest_frame(self) -> Optional[bytes]:
-        with self._jpeg_lock:
+        with self._state_lock:
+            self._last_jpeg_request = time.monotonic()
+        with self._encode_lock:
+            reader = self._reader
+            if reader is None:
+                return None
+            captured = reader.get_after(self._jpeg_sequence, timeout=0)
+            if captured is None:
+                return self._latest_jpeg
+
+            image = captured.image
+            with self._state_lock:
+                scene = self._latest_scene
+                age = captured.captured_at - self._scene_captured_at
+            if (scene and scene["faces"] and 0 <= age <= 0.5
+                    and image.shape[:2] == (scene["height"], scene["width"])):
+                annotated = Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+                draw = ImageDraw.Draw(annotated)
+                for face in scene["faces"]:
+                    scores = face["scores"]
+                    emotion = max(scores, key=scores.get)
+                    draw_result(draw, *face["box"], emotion, scores[emotion])
+                image = cv2.cvtColor(np.asarray(annotated), cv2.COLOR_RGB2BGR)
+
+            ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, _JPEG_QUALITY])
+            if ok:
+                self._latest_jpeg = buf.tobytes()
+                self._jpeg_sequence = captured.sequence
             return self._latest_jpeg
 
     def metrics(self) -> dict:
@@ -169,14 +211,6 @@ class StreamWorker:
             except ValueError:
                 pass
         return self.camera_url
-
-    def _store_jpeg(self, frame: np.ndarray) -> None:
-        ok, buf = cv2.imencode(
-            ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, _JPEG_QUALITY]
-        )
-        if ok:
-            with self._jpeg_lock:
-                self._latest_jpeg = buf.tobytes()
 
     def _run(self) -> None:
         try:
@@ -232,19 +266,31 @@ class StreamWorker:
         self._reader = reader
         reader.start()
         last_sequence = 0
+        interval = 1.0 / settings.MIRROR_MAX_FPS if settings.MIRROR_ONLY else 0.0
+        next_analysis = 0.0
         try:
             while not self._stop_event.is_set():
+                delay = next_analysis - time.monotonic()
+                if delay > 0 and self._stop_event.wait(delay):
+                    break
                 captured = reader.get_after(last_sequence)
                 if captured is None:
                     if reader.error:
                         self.error = reader.error
                         break
                     if reader.finished:
+                        self.file_ended = self.camera_type == "file" and not self._stop_event.is_set()
                         break
                     continue
                 skipped = captured.sequence - last_sequence - 1
                 last_sequence = captured.sequence
-                faces = self._process_frame(captured.image, bundle, state)
+                next_analysis = time.monotonic() + interval
+                faces = self._process_frame(captured.image, bundle, state, captured.captured_at)
+                if not settings.MIRROR_ONLY and self.camera_type != "file":
+                    with self._state_lock:
+                        last_view = max(self._last_scene_request, self._last_jpeg_request)
+                    if time.monotonic() - last_view >= 1:
+                        next_analysis = state.last_db_save + _DB_SAVE_INTERVAL
                 latency_ms = (time.monotonic() - captured.captured_at) * 1000.0
                 self._metrics.record(skipped, latency_ms, faces)
         finally:
@@ -254,44 +300,46 @@ class StreamWorker:
             self._last_input_fps = reader.input_fps
             self._reader = None
 
-    def _process_frame(self, frame: np.ndarray, bundle, state: "_LoopState") -> int:
+    def _process_frame(self, frame: np.ndarray, bundle, state: "_LoopState", captured_at: float) -> int:
         model, transform, device = bundle
         self._frame_h, self._frame_w = frame.shape[:2]
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        faces = fr.get_faces(frame)
+        now = time.monotonic()
+        do_save = not settings.MIRROR_ONLY and (now - state.last_db_save) >= _DB_SAVE_INTERVAL
+        faces = fr.get_faces(frame, embeddings=do_save)
+        scene_faces = []
 
-        now = datetime.utcnow().timestamp()
-        do_save = (now - state.last_db_save) >= _DB_SAVE_INTERVAL
+        for face in faces:
+            box = self._clamp_bbox(face.bbox)
+            if box is None:
+                continue
 
-        if faces:
-            pil_img = Image.fromarray(rgb)
-            pil_draw = ImageDraw.Draw(pil_img)
+            face_crop = self._prepare_face(frame, box)
+            if face_crop is None:
+                continue
 
-            for face in faces:
-                box = self._clamp_bbox(face.bbox)
-                if box is None:
-                    continue
+            probs = predict_emotion(cv2.cvtColor(face_crop, cv2.COLOR_BGR2RGB), model, transform, device)
+            _, probs = self._smoother.update(box, probs)
+            emotion = CLASS_NAMES[int(probs.argmax())]
+            confidence = float(probs.max())
+            points = face.kps
+            scene_faces.append({
+                "box": box,
+                "points": points.tolist() if points is not None and np.isfinite(points).all() else [],
+                "scores": dict(zip(CLASS_NAMES, map(float, probs))),
+            })
 
-                face_crop = self._prepare_face(rgb, box)
-                if face_crop is None:
-                    continue
-
-                probs = predict_emotion(face_crop, model, transform, device)
-                _, probs = self._smoother.update(box, probs)
-                emotion = CLASS_NAMES[int(probs.argmax())]
-                confidence = float(probs.max())
-
-                draw_result(pil_draw, *box, emotion, confidence)
-
-                if do_save:
-                    self._save_detection(state, frame, box, face, emotion, confidence, now)
-
-            frame[:] = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+            if do_save:
+                self._save_detection(state, frame, box, face, emotion, confidence, now)
 
         if do_save:
             self._commit(state, now)
 
-        self._store_jpeg(frame)
+        with self._state_lock:
+            self._scene_captured_at = captured_at
+            self._latest_scene = {
+                "width": self._frame_w, "height": self._frame_h, "faces": scene_faces,
+                "frameIntervalMs": 1000 / settings.MIRROR_MAX_FPS if settings.MIRROR_ONLY else 0,
+            }
         return len(faces)
 
     def _clamp_bbox(self, bbox) -> Optional[tuple[int, int, int, int]]:
@@ -303,7 +351,7 @@ class StreamWorker:
         return x1, y1, x2, y2
 
     def _prepare_face(
-        self, rgb: np.ndarray, box: tuple[int, int, int, int]
+        self, frame: np.ndarray, box: tuple[int, int, int, int]
     ) -> Optional[np.ndarray]:
         """Expanded square crop used identically by live inference and datasets."""
         x1, y1, x2, y2 = box
@@ -311,7 +359,7 @@ class StreamWorker:
         cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         nx1, ny1 = max(0, int(cx - side / 2)), max(0, int(cy - side / 2))
         nx2, ny2 = min(self._frame_w, int(cx + side / 2)), min(self._frame_h, int(cy + side / 2))
-        crop = rgb[ny1:ny2, nx1:nx2]
+        crop = frame[ny1:ny2, nx1:nx2]
         return crop if crop.size else None
 
     def _save_detection(
@@ -431,15 +479,16 @@ class StreamManager:
         self._workers: dict[int, StreamWorker] = {}
         self._lock = threading.Lock()
 
-    def start_stream(self, camera_id: int, url: str, cam_type: str) -> bool:
+    def start_stream(self, camera_id: int, url: str, cam_type: str, *,
+                     replay_finished: bool = True) -> StreamWorker:
         with self._lock:
             existing = self._workers.get(camera_id)
-            if existing is not None and existing.is_running:
-                return True
+            if existing is not None and (existing.is_running or (existing.file_ended and not replay_finished)):
+                return existing
             worker = StreamWorker(camera_id, url, cam_type)
             self._workers[camera_id] = worker
-        worker.start()
-        return True
+            worker.start()
+        return worker
 
     def stop_stream(self, camera_id: int) -> bool:
         with self._lock:
@@ -456,6 +505,10 @@ class StreamManager:
     def get_latest_frame(self, camera_id: int) -> Optional[bytes]:
         w = self._workers.get(camera_id)
         return w.get_latest_frame() if w else None
+
+    def get_latest_scene(self, camera_id: int) -> Optional[dict]:
+        worker = self._workers.get(camera_id)
+        return worker.get_latest_scene() if worker else None
 
     def status(self, camera_id: int) -> dict:
         w = self._workers.get(camera_id)

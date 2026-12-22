@@ -6,6 +6,7 @@ from typing import Literal, Optional
 from urllib.parse import quote
 from pathlib import Path
 
+from app.config import settings
 from app.database import get_db
 from app.models.db_models import Camera
 from app.services.camera_discovery import discover_all_cameras
@@ -81,7 +82,8 @@ async def create_camera(data: CameraCreate, db: AsyncSession = Depends(get_db)):
     db.add(camera)
     await db.commit()
     await db.refresh(camera)
-    stream_manager.start_stream(camera.id, build_stream_url(camera), camera.type)
+    if not settings.MIRROR_ONLY:
+        stream_manager.start_stream(camera.id, build_stream_url(camera), camera.type)
     return camera
 
 

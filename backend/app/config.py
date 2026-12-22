@@ -1,4 +1,5 @@
 from pydantic_settings import BaseSettings
+from pydantic import Field
 from pathlib import Path
 
 _ROOT = Path(__file__).parent.parent
@@ -22,6 +23,9 @@ class Settings(BaseSettings):
     # Пополнение галереи из видеопотока: новые безымянные кластеры + докидывание
     # кадров известным людям. На матчинг не влияет — распознавание идёт всегда.
     AUTO_ENROLLMENT: bool = False
+    # Выставочный запуск: все камеры работают без записи детекций и поиска по галерее.
+    MIRROR_ONLY: bool = False
+    MIRROR_MAX_FPS: float = Field(default=8, gt=0, le=60)
     # Потолок авто-захваченных фото на человека; лишние вытесняются по quality.
     # Загруженные вручную (source="uploaded") под лимит не попадают.
     CAPTURED_PHOTO_CAP: int = 5

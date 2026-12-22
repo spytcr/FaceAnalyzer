@@ -26,6 +26,8 @@ export function Settings() {
   const [cameras, setCameras] = useState<Camera[]>([]);
   const [discovered, setDiscovered] = useState<DiscoveredCamera[]>([]);
   const [discovering, setDiscovering] = useState(false);
+  const [discoveryMessage, setDiscoveryMessage] = useState('');
+  const [listError, setListError] = useState(false);
   const [newCam, setNewCam] = useState({ name: '', url: '', type: 'rtsp', username: '', password: '' });
 
   // Список камер загружает единственный эффект; мутации дёргают refresh().
@@ -35,22 +37,38 @@ export function Settings() {
   useEffect(() => {
     let cancelled = false;
     fetch('/api/cameras/')
-      .then(r => r.json())
-      .then((data: Camera[]) => { if (!cancelled) setCameras(data); })
-      .catch(() => {});
+      .then(async r => {
+        if (!r.ok) throw new Error();
+        const data = await r.json();
+        if (!Array.isArray(data)) throw new Error();
+        if (!cancelled) {
+          setCameras(data);
+          setListError(false);
+        }
+      })
+      .catch(() => { if (!cancelled) setListError(true); });
     return () => { cancelled = true; };
   }, [reloadToken]);
 
   const discoverCameras = async () => {
     setDiscovering(true);
     setDiscovered([]);
+    setDiscoveryMessage('');
     try {
       const res = await fetch('/api/cameras/discover', { method: 'POST' });
+      if (!res.ok) {
+        setDiscoveryMessage([502, 503, 504].includes(res.status)
+          ? 'Сервер FaceAnalyzer недоступен. Проверьте запуск бэкенда и повторите поиск.'
+          : `Поиск завершился ошибкой сервера (HTTP ${res.status}).`);
+        return;
+      }
       const data: DiscoveredCamera[] = await res.json();
+      if (!Array.isArray(data)) throw new Error();
       setDiscovered(data);
-      if (data.length === 0) alert('Камеры не найдены');
+      if (data.length === 0) setDiscoveryMessage('Камеры не найдены. Проверьте подключение и разрешение на доступ к камере на компьютере с бэкендом.');
+      refresh();
     } catch {
-      alert('Ошибка при поиске камер');
+      setDiscoveryMessage('Не удалось получить ответ от FaceAnalyzer. Проверьте соединение и повторите поиск.');
     } finally {
       setDiscovering(false);
     }
@@ -109,23 +127,29 @@ export function Settings() {
         <button onClick={discoverCameras} disabled={discovering} style={{ background: '#2196F3' }}>
           {discovering ? 'Идёт поиск…' : 'Найти камеры автоматически'}
         </button>
+        {discoveryMessage && <p role="status" style={{ marginTop: '12px' }}>{discoveryMessage}</p>}
 
         {discovered.length > 0 && (
           <div style={{ marginTop: '16px' }}>
             <h4 style={{ marginBottom: '8px' }}>Найдено:</h4>
-            {discovered.map((cam, i) => (
-              <div key={i} style={{
-                display: 'flex', gap: '10px', alignItems: 'center',
-                padding: '8px 12px', background: '#f4f9ff', borderRadius: '6px', marginBottom: '6px',
-              }}>
-                <span style={{ flex: 1 }}>
-                  <b>{cam.name}</b> — <code style={{ fontSize: '12px' }}>{cam.url}</code>
-                </span>
-                <button onClick={() => addDiscovered(cam)} style={{ background: '#27ae60', padding: '4px 12px', fontSize: '12px' }}>
-                  Добавить
-                </button>
-              </div>
-            ))}
+            {discovered.map((cam, i) => {
+              const added = cameras.some(c => c.type === cam.type && c.url === cam.url);
+              return (
+                <div key={i} style={{
+                  display: 'flex', gap: '10px', alignItems: 'center',
+                  padding: '8px 12px', background: '#f4f9ff', borderRadius: '6px', marginBottom: '6px',
+                }}>
+                  <span style={{ flex: 1 }}>
+                    <b>{cam.name}</b> — <code style={{ fontSize: '12px' }}>{cam.url}</code>
+                  </span>
+                  {added ? <span>Уже добавлена</span> : (
+                    <button onClick={() => addDiscovered(cam)} style={{ background: '#27ae60', padding: '4px 12px', fontSize: '12px' }}>
+                      Добавить
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -147,7 +171,7 @@ export function Settings() {
             {cameras.length === 0 && (
               <tr>
                 <td colSpan={5} style={{ padding: '20px', textAlign: 'center', color: '#999' }}>
-                  Камеры не добавлены
+                  {listError ? 'Не удалось загрузить список камер' : 'Камеры не добавлены'}
                 </td>
               </tr>
             )}

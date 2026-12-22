@@ -56,7 +56,8 @@ async def lifespan(app: FastAPI):
 
     loop = asyncio.get_running_loop()
     await loop.run_in_executor(None, _preload_models)
-    await _autostart_cameras()
+    if not settings.MIRROR_ONLY:
+        await _autostart_cameras()
 
     yield
 

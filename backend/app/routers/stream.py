@@ -1,69 +1,104 @@
 import asyncio
-import logging
-from contextlib import suppress
+import time
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models.db_models import Camera
 from app.routers.cameras import build_stream_url
 from app.services.stream_manager import stream_manager
 
-logger = logging.getLogger(__name__)
-
 router = APIRouter(prefix="/api/stream", tags=["stream"])
 
-_WS_FPS = 25  # максимальный FPS отправки клиенту
-_WS_SLEEP = 1.0 / _WS_FPS
-_FIRST_FRAME_ATTEMPTS = 20
-_FIRST_FRAME_DELAY = 0.1
+_WS_SLEEP = 1 / 25
+
+@dataclass
+class _Viewers:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    count: int = 0
 
 
-@router.websocket("/{camera_id}/ws")
-async def ws_stream(websocket: WebSocket, camera_id: int):
+# Each subscriber keeps its group alive, including while waiting for the lock.
+_viewers: WeakValueDictionary[int, _Viewers] = WeakValueDictionary()
+
+
+@asynccontextmanager
+async def _watch_camera(camera: Camera, *, replay_finished: bool = True):
+    camera_id = camera.id
+    group = _viewers.get(camera_id)
+    if group is None:
+        group = _viewers[camera_id] = _Viewers()
+    async with group.lock:
+        worker = stream_manager.start_stream(camera_id, build_stream_url(camera), camera.type,
+                                             replay_finished=replay_finished)
+        group.count += 1
+    try:
+        yield worker
+    finally:
+        async with group.lock:
+            group.count -= 1
+            if group.count == 0 and settings.MIRROR_ONLY:
+                stopping = asyncio.create_task(asyncio.to_thread(stream_manager.stop_stream, camera_id))
+                try:
+                    await asyncio.shield(stopping)
+                except asyncio.CancelledError:
+                    await stopping
+                    raise
+
+
+async def _stream(websocket: WebSocket, camera_id: int, mirror: bool, *, replay_finished: bool = False):
     async with AsyncSessionLocal() as db:
         camera = await db.get(Camera, camera_id)
-
+    await websocket.accept()
     if not camera or not camera.is_active:
         await websocket.close(1008, "Camera not found")
         return
 
-    if not stream_manager.is_streaming(camera_id):
-        stream_manager.start_stream(camera_id, build_stream_url(camera), camera.type)
-        # Камера открывается ~0.5–1 с; ждём первый кадр, чтобы не гнать пустоту.
-        for _ in range(_FIRST_FRAME_ATTEMPTS):
-            await asyncio.sleep(_FIRST_FRAME_DELAY)
-            if stream_manager.get_latest_frame(camera_id):
-                break
-
-    await websocket.accept()
-
-    last_frame: bytes | None = None
-    client_event = asyncio.create_task(websocket.receive())
-    try:
-        while True:
-            frame = stream_manager.get_latest_frame(camera_id)
-
-            # Сравнение по идентичности: воркер подменяет объект целиком,
-            # поэтому `is not` отсекает повторную отправку того же кадра.
-            if frame is not None and frame is not last_frame:
-                await websocket.send_bytes(frame)
-                last_frame = frame
-
-            done, _ = await asyncio.wait({client_event}, timeout=_WS_SLEEP)
-            if client_event in done:
-                message = client_event.result()
-                if message["type"] == "websocket.disconnect":
+    send = websocket.send_json if mirror else websocket.send_bytes
+    subscribed_at = time.monotonic()
+    async with _watch_camera(camera, replay_finished=replay_finished) as worker:
+        previous = None
+        loop = asyncio.get_running_loop()
+        last_update = loop.time()
+        timeout = max(15, 3 / settings.MIRROR_MAX_FPS) if settings.MIRROR_ONLY else 15
+        client_event = asyncio.create_task(websocket.receive())
+        try:
+            while worker.is_running:
+                deadline = loop.time() + _WS_SLEEP
+                item = (worker.get_latest_scene(captured_after=subscribed_at) if mirror
+                        else await asyncio.to_thread(worker.get_latest_frame))
+                if item is not None and item is not previous:
+                    await send(item)
+                    previous = item
+                    last_update = loop.time()
+                elif mirror and loop.time() - last_update > timeout:
                     break
-                client_event = asyncio.create_task(websocket.receive())
+                done, _ = await asyncio.wait({client_event}, timeout=max(0, deadline - loop.time()))
+                if client_event in done:
+                    if client_event.result()["type"] == "websocket.disconnect":
+                        return
+                    client_event = asyncio.create_task(websocket.receive())
+            if worker.file_ended:
+                await websocket.close(1000, "End of file")
+            else:
+                await websocket.close(1011, "Camera unavailable")
+        except WebSocketDisconnect:
+            pass
+        finally:
+            client_event.cancel()
+            with suppress(asyncio.CancelledError):
+                await client_event
 
-    except WebSocketDisconnect:
-        pass
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        logger.debug("WS stream for camera %d closed", camera_id, exc_info=True)
-    finally:
-        client_event.cancel()
-        with suppress(asyncio.CancelledError):
-            await client_event
+
+@router.websocket("/{camera_id}/ws")
+async def ws_stream(websocket: WebSocket, camera_id: int, resume: bool = False):
+    await _stream(websocket, camera_id, mirror=False, replay_finished=not resume)
+
+
+@router.websocket("/{camera_id}/mirror")
+async def ws_mirror(websocket: WebSocket, camera_id: int):
+    await _stream(websocket, camera_id, mirror=True)

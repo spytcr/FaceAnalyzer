@@ -97,6 +97,8 @@ class LatestFrameReader:
                     self._sequence += 1
                     self._latest = CapturedFrame(image, self._sequence, captured_at)
                     self._condition.notify_all()
+        except Exception as exc:
+            self.error = f"Camera read failed: {exc}"
         finally:
             self.finished = True
             self.capture.release()
